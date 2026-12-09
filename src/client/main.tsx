@@ -5,10 +5,10 @@ import { Landing } from "./public/landing";
 import { Vitrine } from "./public/vitrine";
 import "./styles.css";
 
-// Superfícies (Fase 1 + 2 + 3):
-//   /          landing do estúdio (vitrine + agendamento)
+// Superfícies odontologia (facin):
+//   /          landing do consultório (procedimentos + agendamento)
 //   /agendar   agenda pública em 3 passos
-//   /p/<slug>  página pública de um estúdio (um link por empresa)
+//   /p/<slug>  página pública de um consultório (um link por clínica)
 //   /painel    painel do dono (PIN na primeira entrada; modo piloto aberto)
 const path = window.location.pathname;
 if (path.startsWith("/agendar")) {

@@ -59,7 +59,7 @@ export function LoginView(props: { onLogin: (tenant: string) => void }) {
       <p style={{ fontWeight: 700, fontSize: 28, color: "#12663D", margin: "24px 0 4px" }}>facin</p>
       <h1 style={{ fontSize: 28, margin: "0 0 4px" }}>Painel do dono</h1>
       <p style={{ color: "#57534C", margin: "0 0 20px" }}>
-        Entre com o PIN do estúdio ou com a sua conta.
+        Entre com o PIN do consultório ou com a sua conta.
       </p>
 
       <div style={{ display: "flex", gap: 8, marginBottom: 20 }}>
@@ -124,11 +124,11 @@ export function LoginView(props: { onLogin: (tenant: string) => void }) {
         <div>
           {cadastro && (
             <div style={{ marginBottom: 16 }}>
-              <label class="label" htmlFor="nome-estudio">Nome do estúdio</label>
+              <label class="label" htmlFor="nome-estudio">Nome do consultório</label>
               <input
                 id="nome-estudio"
                 class="field"
-                placeholder="Ex.: Estúdio Yoga Flor"
+                placeholder="Ex.: Consultório Sorriso"
                 value={nomeEstudio}
                 onInput={(e) => setNomeEstudio((e.target as HTMLInputElement).value)}
               />
@@ -164,13 +164,13 @@ export function LoginView(props: { onLogin: (tenant: string) => void }) {
             style={{ background: "none", border: "none", color: "#12663D", fontWeight: 600, marginTop: 16, cursor: "pointer", width: "100%" }}
             onClick={() => { setCadastro(!cadastro); setErro(""); }}
           >
-            {cadastro ? "Já tenho conta" : "Criar conta do estúdio"}
+            {cadastro ? "Já tenho conta" : "Criar conta do consultório"}
           </button>
         </div>
       )}
 
       <p style={{ marginTop: 24, textAlign: "center", color: "#57534C", fontSize: 14 }}>
-        <a href="/" style={{ color: "#12663D" }}>Voltar para a página do estúdio</a>
+        <a href="/" style={{ color: "#12663D" }}>Voltar para a página do consultório</a>
       </p>
     </div>
   );

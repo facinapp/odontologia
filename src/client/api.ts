@@ -1,4 +1,4 @@
-/** Cliente HTTP mínimo do facin-estudio (fetch + JSON). */
+/** Cliente HTTP mínimo do facin odontologia (fetch + JSON). */
 
 const TOKEN_KEY = "facin_token";
 const TENANT_KEY = "facin_tenant";
@@ -43,49 +43,41 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
   return data as T;
 }
 
-export interface Aula {
+export interface Procedimento {
   id: number;
   name: string;
   description: string;
   duration: number;
   price: number;
-  capacidade: number;
   color: string;
   category: string;
+  exige_sinal: number;
 }
 
-export interface Professor {
+export interface Dentista {
   id: number;
   name: string;
   title: string;
+  cro: string;
   color?: string;
   comissao_percent?: number;
 }
 
-export interface Aluno {
+export interface Paciente {
   id: number;
+  numero: number;
   name: string;
   email: string;
   phone: string;
+  alergias?: string;
+  observacoes?: string;
   nao_receber_whatsapp?: number;
-  assinante?: number;
-  assinatura_desde?: string;
-}
-
-export interface Produto {
-  id: number;
-  name: string;
-  brand: string;
-  category: string;
-  price: number;
-  cost: number;
-  stock: number;
 }
 
 export interface Pacote {
   id: number;
   nome: string;
-  aulas_inclusas: number;
+  sessoes_inclusas: number;
   preco: number;
   validade_dias: number;
   ativo: number;
@@ -94,9 +86,9 @@ export interface Pacote {
 export interface Agendamento {
   id: number;
   identifier: string;
-  aluno_id: number;
-  aula_id: number;
-  professor_id: number;
+  paciente_id: number;
+  procedimento_id: number;
+  dentista_id: number;
   scheduled_date: string;
   start_time: string;
   end_time: string;
@@ -110,18 +102,28 @@ export interface Agendamento {
   credito_origem: string;
   sinal_valor: number;
   sinal_status: string;
-  aluno_name?: string;
-  aluno_phone?: string;
-  aula_name?: string;
-  professor_name?: string;
+  paciente_name?: string;
+  paciente_phone?: string;
+  procedimento_name?: string;
+  dentista_name?: string;
+}
+
+export interface ProntuarioEntry {
+  id: number;
+  procedimento_nome: string;
+  dentista_nome: string;
+  data_atendimento: string;
+  dente_regiao: string;
+  observacoes: string;
+  retorno_data: string;
 }
 
 export interface FilaItem {
   id: number;
   agendamento_id: number;
   identifier: string;
-  aluno_name: string;
-  aluno_phone: string;
+  paciente_name: string;
+  paciente_phone: string;
   tipo: string;
   janela_min: number | null;
   mensagem: string;

@@ -1,4 +1,4 @@
-/** Mensagens do dono — avisos manuais para os alunos, com link wa.me. */
+/** Mensagens do dono — avisos manuais para pacientes, com link wa.me. */
 import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
 
@@ -14,9 +14,9 @@ interface Mensagem {
 
 interface Envio {
   id: number;
-  aluno_id: number;
-  aluno_name: string;
-  aluno_phone: string;
+  paciente_id: number;
+  paciente_name: string;
+  paciente_phone: string;
   status: string;
   mensagem: string;
   whatsapp_link: string;
@@ -26,6 +26,7 @@ export function MessagesView() {
   const [mensagens, setMensagens] = useState<Mensagem[]>([]);
   const [titulo, setTitulo] = useState("");
   const [texto, setTexto] = useState("");
+  const [pacienteId, setPacienteId] = useState(0);
   const [aberta, setAberta] = useState<null | { id: number; titulo: string; envios: Envio[] }>(null);
   const [erro, setErro] = useState("");
   const [carregando, setCarregando] = useState(false);
@@ -45,9 +46,12 @@ export function MessagesView() {
     setErro("");
     setCarregando(true);
     try {
-      await api("POST", "/api/mensagens", { titulo, mensagem: texto });
+      const body: { titulo: string; mensagem: string; paciente_id?: number } = { titulo, mensagem: texto };
+      if (pacienteId > 0) body.paciente_id = pacienteId;
+      await api("POST", "/api/mensagens", body);
       setTitulo("");
       setTexto("");
+      setPacienteId(0);
       await carregar();
     } catch (e) {
       setErro((e as Error).message);
@@ -81,11 +85,24 @@ export function MessagesView() {
 
       <h3 style={{ fontSize: 18, margin: "8px 0 12px" }}>Nova mensagem</h3>
       <p style={{ color: "#57534C", fontSize: 14, margin: "0 0 12px" }}>
-        Use {"{nome}"} para o primeiro nome do aluno. Nada é enviado sozinho: você toca em
-        "Enviar no WhatsApp" e o WhatsApp abre no seu celular, com a mensagem pronta.
+        Use {"{nome}"} para o primeiro nome do paciente. Nada é enviado sozinho: você toca em
+        Enviar no WhatsApp e o WhatsApp abre no seu celular, com a mensagem pronta.
       </p>
       <label class="label" htmlFor="msg-titulo">Título</label>
-      <input id="msg-titulo" class="field" placeholder="Ex.: Aula extra de sábado" value={titulo} onInput={(e) => setTitulo((e.target as HTMLInputElement).value)} />
+      <input id="msg-titulo" class="field" placeholder="Ex.: Retorno de limpeza" value={titulo} onInput={(e) => setTitulo((e.target as HTMLInputElement).value)} />
+      <div style={{ marginTop: 12 }}>
+        <label class="label" htmlFor="msg-paciente">ID do paciente (opcional, 0 = todos)</label>
+        <input
+          id="msg-paciente"
+          class="field"
+          inputMode="numeric"
+          type="number"
+          min={0}
+          value={pacienteId || ""}
+          placeholder="Deixe vazio para todos"
+          onInput={(e) => setPacienteId(Number((e.target as HTMLInputElement).value) || 0)}
+        />
+      </div>
       <div style={{ marginTop: 12 }}>
         <label class="label" htmlFor="msg-texto">Mensagem</label>
         <textarea
@@ -121,7 +138,10 @@ export function MessagesView() {
           <p style={{ margin: 0, fontWeight: 600 }}>{aberta.titulo}</p>
           {aberta.envios.map((env) => (
             <div key={env.id} style={{ borderTop: "1px solid #D4CEC2", padding: "12px 0" }}>
-              <p style={{ margin: 0, fontWeight: 600 }}>{env.aluno_name}</p>
+              <p style={{ margin: 0, fontWeight: 600 }}>{env.paciente_name}</p>
+              {env.paciente_phone && (
+                <p style={{ margin: "2px 0 0", color: "#57534C", fontSize: 13 }}>{env.paciente_phone}</p>
+              )}
               <p style={{ margin: "4px 0", color: "#4A4640", fontSize: 14 }}>{env.mensagem}</p>
               {env.status === "enviado" ? (
                 <span class="pill" style={{ background: "#E3F1EA", color: "#0D4F2F" }}>Enviado</span>
