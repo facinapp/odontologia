@@ -4,7 +4,7 @@
  * NÃO há envio automático aqui: nada de Cloud API, template Meta, cron de
  * envio ou credencial. A fila é uma lista de "toques" do dono: cada linha
  * é uma mensagem pronta que ele envia com 1 toque, abrindo o wa.me no
- * WhatsApp do celular dele, pelo número do próprio estúdio, sem custo.
+ * WhatsApp do celular dele, pelo número do próprio consultório, sem custo.
  *
  * Tipos:
  *   - confirmacao: o agendamento acabou de ser criado; aparece na fila
@@ -13,10 +13,11 @@
  *   - lembrete: uma janela antes do horário (padrão 1 dia e 2h antes,
  *     configurável em Configurações). `enviar_apos` é a hora em que o
  *     lembrete entra na lista "Lembretes para enviar".
+ *   - retorno: lembrete de retorno marcado na conclusão da consulta.
  *
  * Idempotência: índice único (tenant, agendamento, tipo, janela) — gerar
  * a fila 2x para o mesmo agendamento não duplica nenhuma linha.
- * Anti-spam: só quem tem agendamento entra na fila; aluno com
+ * Anti-spam: só quem tem agendamento entra na fila; paciente com
  * `nao_receber_whatsapp` não gera linha nenhuma; cancelado/concluído
  * cancela as linhas pendentes.
  */
@@ -24,15 +25,15 @@ import { get, query, run } from "../db.ts";
 import { confirmacaoDonoMessage, waMeLink } from "../../shared/mensagens.ts";
 import { reminderMessage } from "./whatsapp.ts";
 
-export type TipoFila = "confirmacao" | "lembrete";
+export type TipoFila = "confirmacao" | "lembrete" | "retorno";
 
 export interface FilaItem {
   id: number;
   agendamento_id: number;
   identifier: string;
-  aluno_id: number;
-  aluno_name: string;
-  aluno_phone: string;
+  paciente_id: number;
+  paciente_name: string;
+  paciente_phone: string;
   tipo: TipoFila;
   janela_min: number | null;
   mensagem: string;
@@ -69,28 +70,29 @@ export function janelaVencida(enviarApos: string, agora: Date): boolean {
 export interface AgendamentoFila {
   id: number;
   identifier: string;
-  aluno_id: number;
-  aluno_name: string;
-  aluno_phone: string;
-  professor_name: string;
-  aula_names: string;
+  paciente_id: number;
+  paciente_name: string;
+  paciente_phone: string;
+  dentista_name: string;
+  procedimento_name: string;
   scheduled_date: string;
   start_time: string;
   status: string;
+  origem: string;
   nao_receber_whatsapp: number;
 }
 
 /** Dados do agendamento prontos para montar as mensagens da fila. */
 export async function carregarAgendamentoFila(tenant: string, agendamentoId: number): Promise<AgendamentoFila | null> {
   const row = await get<Record<string, unknown>>(
-    `SELECT a.id, a.identifier, a.aluno_id, al.name as aluno_name, al.phone as aluno_phone,
-            COALESCE(p.name, '') as professor_name, a.scheduled_date, a.start_time, a.status,
+    `SELECT a.id, a.identifier, a.paciente_id, al.name as paciente_name, al.phone as paciente_phone,
+            COALESCE(p.name, '') as dentista_name, a.scheduled_date, a.start_time, a.status, a.origem,
             COALESCE(al.nao_receber_whatsapp, 0) as nao_receber_whatsapp,
-            COALESCE(au.name, '') as aula_names
+            COALESCE(pr.name, '') as procedimento_name
      FROM agendamentos a
-     LEFT JOIN alunos al ON al.id = a.aluno_id
-     LEFT JOIN professores p ON p.id = a.professor_id
-     LEFT JOIN aulas au ON au.id = a.aula_id
+     LEFT JOIN pacientes al ON al.id = a.paciente_id
+     LEFT JOIN dentistas p ON p.id = a.dentista_id
+     LEFT JOIN procedimentos pr ON pr.id = a.procedimento_id
      WHERE a.id = ? AND a.tenant_id = ?`,
     [agendamentoId, tenant],
   );
@@ -98,14 +100,15 @@ export async function carregarAgendamentoFila(tenant: string, agendamentoId: num
   return {
     id: row.id as number,
     identifier: row.identifier as string,
-    aluno_id: row.aluno_id as number,
-    aluno_name: (row.aluno_name as string) || "",
-    aluno_phone: (row.aluno_phone as string) || "",
-    professor_name: (row.professor_name as string) || "",
-    aula_names: (row.aula_names as string) || "",
+    paciente_id: row.paciente_id as number,
+    paciente_name: (row.paciente_name as string) || "",
+    paciente_phone: (row.paciente_phone as string) || "",
+    dentista_name: (row.dentista_name as string) || "",
+    procedimento_name: (row.procedimento_name as string) || "",
     scheduled_date: row.scheduled_date as string,
     start_time: row.start_time as string,
     status: row.status as string,
+    origem: (row.origem as string) || "",
     nao_receber_whatsapp: Number(row.nao_receber_whatsapp ?? 0),
   };
 }
@@ -113,7 +116,7 @@ export async function carregarAgendamentoFila(tenant: string, agendamentoId: num
 /**
  * Gera a fila de um agendamento: 1 confirmação + 1 lembrete por janela.
  * Idempotente (INSERT OR IGNORE no índice único) e silenciosa quando o
- * aluno optou por não receber WhatsApp ou o agendamento já foi
+ * paciente optou por não receber WhatsApp ou o agendamento já foi
  * cancelado/concluído. Devolve quantas linhas a fila tem no total.
  */
 export async function gerarFilaParaAgendamento(
@@ -123,17 +126,18 @@ export async function gerarFilaParaAgendamento(
   if (apt.status === "cancelado" || apt.status === "concluido") return 0;
   const base = {
     shopName,
-    clientName: apt.aluno_name,
-    className: apt.aula_names || "aula",
-    professorName: apt.professor_name || "a equipe",
+    clientName: apt.paciente_name,
+    className: apt.procedimento_name || "procedimento",
+    professorName: apt.dentista_name || "a equipe",
     date: apt.scheduled_date,
     startTime: apt.start_time,
   };
+  const tipoConfirmacao = apt.origem === "retorno" ? "retorno" : "confirmacao";
   const confirmacao = confirmacaoDonoMessage(base);
   await run(
     `INSERT OR IGNORE INTO lembretes_fila (tenant_id, agendamento_id, tipo, janela_min, mensagem, enviar_apos)
-     VALUES (?, ?, 'confirmacao', 0, ?, datetime('now'))`,
-    [tenant, apt.id, confirmacao],
+     VALUES (?, ?, ?, 0, ?, datetime('now'))`,
+    [tenant, apt.id, tipoConfirmacao, confirmacao],
   );
   for (const janela of janelasMin) {
     const texto = reminderMessage(base);
@@ -170,11 +174,11 @@ export async function cancelarFilaPendente(tenant: string, agendamentoId: number
 export async function listarFila(tenant: string): Promise<FilaItem[]> {
   const rows = await query<Record<string, unknown>>(
     `SELECT f.id, f.agendamento_id, f.tipo, f.janela_min, f.mensagem, f.enviar_apos, f.status,
-            a.identifier, a.aluno_id, a.scheduled_date, a.start_time,
-            al.name as aluno_name, al.phone as aluno_phone
+            a.identifier, a.paciente_id, a.scheduled_date, a.start_time,
+            al.name as paciente_name, al.phone as paciente_phone
      FROM lembretes_fila f
      JOIN agendamentos a ON a.id = f.agendamento_id
-     LEFT JOIN alunos al ON al.id = a.aluno_id
+     LEFT JOIN pacientes al ON al.id = a.paciente_id
      WHERE f.tenant_id = ? AND f.status IN ('pendente', 'enviado')
      ORDER BY f.enviar_apos ASC, f.id ASC`,
     [tenant],
@@ -185,15 +189,15 @@ export async function listarFila(tenant: string): Promise<FilaItem[]> {
       id: r.id as number,
       agendamento_id: r.agendamento_id as number,
       identifier: (r.identifier as string) || "",
-      aluno_id: (r.aluno_id as number) ?? 0,
-      aluno_name: (r.aluno_name as string) || "",
-      aluno_phone: (r.aluno_phone as string) || "",
+      paciente_id: (r.paciente_id as number) ?? 0,
+      paciente_name: (r.paciente_name as string) || "",
+      paciente_phone: (r.paciente_phone as string) || "",
       tipo: (r.tipo as TipoFila) || "lembrete",
       janela_min: (r.janela_min as number | null) ?? null,
       mensagem,
       enviar_apos: (r.enviar_apos as string) || "",
       status: (r.status as string) || "pendente",
-      whatsapp_link: waMeLink((r.aluno_phone as string) || "", mensagem),
+      whatsapp_link: waMeLink((r.paciente_phone as string) || "", mensagem),
       scheduled_date: (r.scheduled_date as string) || "",
       start_time: (r.start_time as string) || "",
     };
@@ -202,8 +206,8 @@ export async function listarFila(tenant: string): Promise<FilaItem[]> {
 
 /**
  * Marca um item como enviado pelo dono (ele tocou "Enviar no WhatsApp" e o
- * WhatsApp abriu no celular dele). Confirmação enviada confirma também o
- * agendamento. Devolve false quando o item não existe neste tenant.
+ * WhatsApp abriu no celular dele). Confirmação/retorno enviado confirma
+ * também o agendamento. Devolve false quando o item não existe neste tenant.
  */
 export async function marcarFilaEnviada(tenant: string, filaId: number): Promise<boolean> {
   const row = await get<{ id: number; agendamento_id: number; tipo: string }>(
@@ -215,7 +219,7 @@ export async function marcarFilaEnviada(tenant: string, filaId: number): Promise
     "UPDATE lembretes_fila SET status = 'enviado', enviado_em = datetime('now') WHERE id = ? AND tenant_id = ?",
     [filaId, tenant],
   );
-  if (row.tipo === "confirmacao") {
+  if (row.tipo === "confirmacao" || row.tipo === "retorno") {
     await run(
       "UPDATE agendamentos SET status = 'confirmado', updated_at = datetime('now') WHERE id = ? AND tenant_id = ? AND status = 'agendado'",
       [row.agendamento_id, tenant],

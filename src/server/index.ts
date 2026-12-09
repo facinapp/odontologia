@@ -84,7 +84,7 @@ export function createApp(): Hono<Env> {
     await next();
   });
 
-  app.get("/api/health", (c) => c.json({ ok: true, app: "facin-estudio" }));
+  app.get("/api/health", (c) => c.json({ ok: true, app: "facin-odontologia" }));
   registerPrivacidadeRoute(app as never);
   app.route("/", publicRoutes);
   app.route("/", ownerRoutes);

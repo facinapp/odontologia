@@ -1,56 +1,43 @@
 /**
- * Seed do piloto estúdio — dados de exemplo em PT-BR, sem dado real.
+ * Seed do piloto odontologia — dados de exemplo em PT-BR, sem dado real.
  *
- * Professores, aulas com capacidade, produtos e pacotes de exemplo. O
- * seed só insere quando a tabela está vazia no D1 inteiro (piloto) ou
- * quando o tenant novo não tem professores (seedTenant, cadastro).
+ * Dentistas com CRO de piloto, procedimentos com preço e duração, pacientes
+ * e pacotes de sessões. O seed só insere quando a tabela está vazia no D1
+ * inteiro (piloto) ou quando o tenant novo não tem dentistas (seedTenant).
  * Sample data must never fail a request; retry on the next one.
  */
 import { get, query, run } from "./db.ts";
 
- /** [id, name, email, title, color, comissao_percent] */
-const PROFESSORES: ReadonlyArray<readonly [number, string, string, string, string, number]> = [
-  [1, "Camila Duarte", "", "Yoga", "#12663D", 30],
-  [2, "Rafael Monteiro", "", "Pilates", "#0D4F2F", 30],
-  [3, "Beatriz Lima", "", "Funcional", "#78440A", 25],
-  [4, "Thiago Santos", "", "Alongamento", "#57534C", 25],
+/** [id, name, email, title, cro, color, comissao_percent] — CRO fictício de piloto. */
+const DENTISTAS: ReadonlyArray<readonly [number, string, string, string, string, string, number]> = [
+  [1, "Marina Oliveira", "", "Clínica geral", "CRO-PE 00001-P", "#12663D", 30],
+  [2, "Pedro Henrique Costa", "", "Ortodontia", "CRO-PE 00002-P", "#0D4F2F", 30],
+  [3, "Juliana Ribeiro", "", "Endodontia", "CRO-PE 00003-P", "#78440A", 25],
 ];
 
-/** [id, name, description, duration, price, capacidade, color, category] */
-const AULAS: ReadonlyArray<readonly [number, string, string, string, number, number, number, string, string]> = [
-  [1, "Yoga Flow", "Aula de yoga com foco em respiração e mobilidade.", 60, 45, 15, "#12663D", "yoga"],
-  [2, "Pilates Reformer", "Pilates no reformer, força e postura.", 50, 60, 8, "#0D4F2F", "pilates"],
-  [3, "Pilates Mat", "Pilates no solo, sem aparelho.", 50, 40, 12, "#0D4F2F", "pilates"],
-  [4, "Funcional", "Treino funcional em circuito, para todos os níveis.", 45, 35, 16, "#78440A", "funcional"],
-  [5, "Alongamento", "Alongamento guiado para flexibilidade e recuperação.", 40, 30, 15, "#57534C", "alongamento"],
-  [6, "Yoga Restaurativo", "Yoga suave, para relaxar e dormir melhor.", 60, 45, 12, "#12663D", "yoga"],
-  [7, "HIIT Leve", "Intervalado de baixo impacto, condicionamento.", 30, 35, 14, "#8B1D1D", "funcional"],
-  [8, "Meditação Guiada", "Respiração e meditação para começar o dia.", 30, 25, 20, "#12663D", "yoga"],
+/** [id, name, description, duration, price, color, category, exige_sinal] */
+const PROCEDIMENTOS: ReadonlyArray<readonly [number, string, string, number, number, string, string, number]> = [
+  [1, "Avaliação", "Consulta de avaliação odontológica com exame clínico.", 30, 50, "#12663D", "consulta", 0],
+  [2, "Limpeza", "Profilaxia e remoção de tártaro.", 45, 150, "#12663D", "prevencao", 0],
+  [3, "Restauração", "Restauração em resina de um elemento.", 60, 250, "#0D4F2F", "restauracao", 0],
+  [4, "Clareamento", "Sessão de clareamento em consultório.", 60, 600, "#78440A", "estetico", 1],
+  [5, "Canal", "Tratamento endodôntico de um elemento.", 90, 800, "#8B1D1D", "endodontia", 1],
+  [6, "Extração", "Extração simples de um elemento.", 45, 300, "#57534C", "cirurgia", 0],
+  [7, "Manutenção de aparelho", "Ajuste e manutenção do aparelho ortodôntico.", 30, 120, "#0D4F2F", "ortodontia", 0],
 ];
 
-/** [id, name, email, phone] */
-const ALUNOS: ReadonlyArray<readonly [number, string, string, string]> = [
-  [1, "Ana Souza", "", "(81) 99911-2233"],
-  [2, "Bruno Almeida", "", "(81) 98822-3344"],
-  [3, "Carla Mendes", "", "(81) 97733-4455"],
-  [4, "Diego Ferreira", "", "(81) 96644-5566"],
+/** [id, numero, name, email, phone, alergias, observacoes] */
+const PACIENTES: ReadonlyArray<readonly [number, number, string, string, string, string, string]> = [
+  [1, 1, "Ana Souza", "", "(81) 99911-2233", "Penicilina", "Prefere manhã"],
+  [2, 2, "Bruno Almeida", "", "(81) 98822-3344", "", ""],
+  [3, 3, "Carla Mendes", "", "(81) 97733-4455", "Látex", "Usa aparelho"],
+  [4, 4, "Diego Ferreira", "", "(81) 96644-5566", "", ""],
 ];
 
-/** [id, name, brand, category, price, cost, stock] */
-const PRODUTOS: ReadonlyArray<readonly [number, string, string, string, number, number, number]> = [
-  [1, "Tapete de yoga", "Estúdio", "acessório", 89.9, 45, 12],
-  [2, "Garrafa térmica 750ml", "Estúdio", "acessório", 59.9, 28, 20],
-  [3, "Meia antiderrapante", "Estúdio", "vestuário", 34.9, 15, 30],
-  [4, "Faixa elástica", "Estúdio", "acessório", 24.9, 10, 25],
-  [5, "Bloco de yoga", "Estúdio", "acessório", 39.9, 18, 15],
-];
-
-/** [id, nome, aulas_inclusas, preco, validade_dias, ativo] */
+/** [id, nome, sessoes_inclusas, preco, validade_dias, ativo] */
 const PACOTES: ReadonlyArray<readonly [number, string, number, number, number, number]> = [
-  [1, "Pacote 4 aulas", 4, 140, 30, 1],
-  [2, "Pacote 8 aulas", 8, 260, 30, 1],
-  [3, "Pacote 12 aulas", 12, 360, 30, 1],
-  [4, "Pacote 20 aulas", 20, 540, 60, 1],
+  [1, "Pacote clareamento 3 sessões", 3, 1500, 90, 1],
+  [2, "Manutenção mensal de aparelho", 4, 400, 45, 1],
 ];
 
 async function seedIfEmpty(
@@ -70,49 +57,58 @@ export async function ensureSeeded(): Promise<void> {
   try {
     await run("INSERT OR IGNORE INTO _meta (key, value) VALUES ('booking_counter', '0')");
     await run("INSERT OR IGNORE INTO _meta (key, value) VALUES ('booking_prefix', 'AGD')");
-    await seedIfEmpty("professores", ["id", "name", "email", "title", "color", "comissao_percent"], PROFESSORES);
-    await seedIfEmpty("aulas", ["id", "name", "description", "duration", "price", "capacidade", "color", "category"], AULAS);
-    await seedIfEmpty("alunos", ["id", "name", "email", "phone"], ALUNOS);
-    await seedIfEmpty("produtos", ["id", "name", "brand", "category", "price", "cost", "stock"], PRODUTOS);
-    await seedIfEmpty("pacotes", ["id", "nome", "aulas_inclusas", "preco", "validade_dias", "ativo"], PACOTES);
+    await seedIfEmpty(
+      "dentistas",
+      ["id", "name", "email", "title", "cro", "color", "comissao_percent"],
+      DENTISTAS,
+    );
+    await seedIfEmpty(
+      "procedimentos",
+      ["id", "name", "description", "duration", "price", "color", "category", "exige_sinal"],
+      PROCEDIMENTOS,
+    );
+    await seedIfEmpty(
+      "pacientes",
+      ["id", "numero", "name", "email", "phone", "alergias", "observacoes"],
+      PACIENTES,
+    );
+    await seedIfEmpty(
+      "pacotes",
+      ["id", "nome", "sessoes_inclusas", "preco", "validade_dias", "ativo"],
+      PACOTES,
+    );
   } catch {
     // Sample data must never fail a request; retry on the next one.
   }
 }
 
 /**
- * Seed de um tenant novo (cadastro): os mesmos professores, aulas,
- * produtos e pacotes de exemplo do piloto, com o tenant_id do novo tenant
- * e ids próprios (autoincremento). Idempotente: se o tenant já tem
- * professores, não faz nada.
+ * Seed de um tenant novo (cadastro): os mesmos dentistas, procedimentos e
+ * pacotes de exemplo do piloto, com o tenant_id do novo tenant e ids
+ * próprios (autoincremento). Idempotente: se o tenant já tem dentistas,
+ * não faz nada.
  */
 export async function seedTenant(tenant: string): Promise<void> {
   const existing = await get<{ count: number }>(
-    "SELECT COUNT(*) as count FROM professores WHERE tenant_id = ?", [tenant],
+    "SELECT COUNT(*) as count FROM dentistas WHERE tenant_id = ?", [tenant],
   );
   if ((existing?.count ?? 0) > 0) return;
-  for (const [, name, email, title, color, comissao] of PROFESSORES) {
+  for (const [, name, email, title, cro, color, comissao] of DENTISTAS) {
     await run(
-      "INSERT INTO professores (tenant_id, name, email, title, color, comissao_percent) VALUES (?, ?, ?, ?, ?, ?)",
-      [tenant, name, email, title, color, comissao],
+      "INSERT INTO dentistas (tenant_id, name, email, title, cro, color, comissao_percent) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      [tenant, name, email, title, cro, color, comissao],
     );
   }
-  for (const [, name, description, duration, price, capacidade, color, category] of AULAS) {
+  for (const [, name, description, duration, price, color, category, exigeSinal] of PROCEDIMENTOS) {
     await run(
-      "INSERT INTO aulas (tenant_id, name, description, duration, price, capacidade, color, category) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-      [tenant, name, description, duration, price, capacidade, color, category],
+      "INSERT INTO procedimentos (tenant_id, name, description, duration, price, color, category, exige_sinal) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      [tenant, name, description, duration, price, color, category, exigeSinal],
     );
   }
-  for (const [, name, brand, category, price, cost, stock] of PRODUTOS) {
+  for (const [, nome, sessoes, preco, validadeDias, ativo] of PACOTES) {
     await run(
-      "INSERT INTO produtos (tenant_id, name, brand, category, price, cost, stock) VALUES (?, ?, ?, ?, ?, ?, ?)",
-      [tenant, name, brand, category, price, cost, stock],
-    );
-  }
-  for (const [, nome, aulasInclusas, preco, validadeDias, ativo] of PACOTES) {
-    await run(
-      "INSERT INTO pacotes (tenant_id, nome, aulas_inclusas, preco, validade_dias, ativo) VALUES (?, ?, ?, ?, ?, ?)",
-      [tenant, nome, aulasInclusas, preco, validadeDias, ativo],
+      "INSERT INTO pacotes (tenant_id, nome, sessoes_inclusas, preco, validade_dias, ativo) VALUES (?, ?, ?, ?, ?, ?)",
+      [tenant, nome, sessoes, preco, validadeDias, ativo],
     );
   }
   await run(
@@ -121,6 +117,13 @@ export async function seedTenant(tenant: string): Promise<void> {
   );
 }
 
-export async function listProfessores(tenant: string): Promise<unknown[]> {
-  return query("SELECT * FROM professores WHERE tenant_id = ? ORDER BY name", [tenant]);
+export async function listDentistas(tenant: string): Promise<unknown[]> {
+  return query("SELECT * FROM dentistas WHERE tenant_id = ? ORDER BY name", [tenant]);
+}
+
+export async function nextPacienteNumero(tenant: string): Promise<number> {
+  const row = await get<{ max_num: number | null }>(
+    "SELECT MAX(numero) as max_num FROM pacientes WHERE tenant_id = ?", [tenant],
+  );
+  return (row?.max_num ?? 0) + 1;
 }

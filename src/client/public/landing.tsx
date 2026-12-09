@@ -1,26 +1,26 @@
-/** Landing do estúdio — vitrine pública + entrada do agendamento. */
+/** Landing do consultório — vitrine pública + entrada do agendamento. */
 import { useEffect, useState } from "preact/hooks";
-import { api, type Aula, type Professor } from "../api";
+import { api, type Procedimento, type Dentista } from "../api";
 
 function formatBRL(value: number): string {
   return (value ?? 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 }
 
 export function Landing() {
-  const [nome, setNome] = useState("Estúdio Piloto");
-  const [aulas, setAulas] = useState<Aula[]>([]);
-  const [professores, setProfessores] = useState<Professor[]>([]);
+  const [nome, setNome] = useState("");
+  const [procedimentos, setProcedimentos] = useState<Procedimento[]>([]);
+  const [dentistas, setDentistas] = useState<Dentista[]>([]);
   const [erro, setErro] = useState("");
 
   useEffect(() => {
-    api<{ nome: string }> ("GET", "/api/public/loja")
-      .then((d) => setNome(d.nome || "Estúdio Piloto"))
+    api<{ nome: string }>("GET", "/api/public/loja")
+      .then((d) => setNome(d.nome || ""))
       .catch(() => {});
-    api<{ aulas: Aula[] }>("GET", "/api/public/aulas")
-      .then((d) => setAulas(d.aulas))
+    api<{ procedimentos: Procedimento[] }>("GET", "/api/public/procedimentos")
+      .then((d) => setProcedimentos(d.procedimentos))
       .catch((e) => setErro(e.message));
-    api<{ professores: Professor[] }>("GET", "/api/public/professores")
-      .then((d) => setProfessores(d.professores))
+    api<{ dentistas: Dentista[] }>("GET", "/api/public/dentistas")
+      .then((d) => setDentistas(d.dentistas))
       .catch(() => {});
   }, []);
 
@@ -28,54 +28,63 @@ export function Landing() {
     <div style={{ maxWidth: 480, margin: "0 auto", padding: "20px" }}>
       <header style={{ padding: "24px 0 8px" }}>
         <p style={{ margin: 0, fontWeight: 700, fontSize: 28, color: "#12663D", letterSpacing: "-0.02em" }}>facin</p>
-        <h1 style={{ margin: "12px 0 8px", fontSize: 32, lineHeight: 1.15, letterSpacing: "-0.02em" }}>Agende sua aula</h1>
+        <h1 style={{ margin: "12px 0 8px", fontSize: 32, lineHeight: 1.15, letterSpacing: "-0.02em" }}>
+          {nome || "Agende seu procedimento"}
+        </h1>
         <p style={{ margin: 0, color: "#4A4640", fontSize: 17 }}>
-          Escolha a aula, o professor e o horário. Sem aplicativo, sem cadastro.
+          Escolha o procedimento, o dentista e o horário. Sem aplicativo, sem cadastro longo.
         </p>
       </header>
 
       <a href="/agendar" class="btn-primary" style={{ textDecoration: "none", margin: "20px 0" }}>
-        Agendar uma aula
+        Agendar consulta
       </a>
 
       {erro && <p style={{ color: "#8B1D1D" }}>{erro}</p>}
 
-      <h2 style={{ fontSize: 20, margin: "28px 0 12px" }}>Aulas</h2>
-      {aulas.length === 0 && <p style={{ color: "#57534C" }}>Nenhuma aula cadastrada ainda.</p>}
-      {aulas.map((aula) => (
-        <div key={aula.id} class="card" style={{ marginBottom: 12 }}>
+      <h2 style={{ fontSize: 20, margin: "28px 0 12px" }}>Procedimentos</h2>
+      {procedimentos.length === 0 && <p style={{ color: "#57534C" }}>Nenhum procedimento cadastrado ainda.</p>}
+      {procedimentos.map((proc) => (
+        <div key={proc.id} class="card" style={{ marginBottom: 12 }}>
           <div style={{ display: "flex", justifyContent: "space-between", gap: 12 }}>
             <div>
-              <p style={{ margin: 0, fontWeight: 600, fontSize: 17 }}>{aula.name}</p>
-              <p style={{ margin: "4px 0 0", color: "#57534C", fontSize: 14 }}>{aula.description}</p>
+              <p style={{ margin: 0, fontWeight: 600, fontSize: 17 }}>{proc.name}</p>
+              {proc.description && (
+                <p style={{ margin: "4px 0 0", color: "#57534C", fontSize: 14 }}>{proc.description}</p>
+              )}
               <p style={{ margin: "8px 0 0", color: "#57534C", fontSize: 14 }}>
-                {aula.duration} min · até {aula.capacidade} alunos
+                {proc.duration} min
               </p>
             </div>
             <p class="font-mono" style={{ margin: 0, fontWeight: 700, whiteSpace: "nowrap" }}>
-              {formatBRL(aula.price)}
+              {formatBRL(proc.price)}
             </p>
           </div>
         </div>
       ))}
 
-      <h2 style={{ fontSize: 20, margin: "28px 0 12px" }}>Professores</h2>
-      {professores.map((prof) => (
-        <div key={prof.id} class="card" style={{ marginBottom: 12 }}>
-          <p style={{ margin: 0, fontWeight: 600 }}>{prof.name}</p>
-          <p style={{ margin: "4px 0 0", color: "#57534C", fontSize: 14 }}>{prof.title}</p>
+      <h2 style={{ fontSize: 20, margin: "28px 0 12px" }}>Dentistas</h2>
+      {dentistas.length === 0 && <p style={{ color: "#57534C" }}>Equipe em cadastro.</p>}
+      {dentistas.map((dent) => (
+        <div key={dent.id} class="card" style={{ marginBottom: 12 }}>
+          <p style={{ margin: 0, fontWeight: 600 }}>{dent.name}</p>
+          <p style={{ margin: "4px 0 0", color: "#57534C", fontSize: 14 }}>
+            {dent.title}{dent.cro ? ` · CRO ${dent.cro}` : ""}
+          </p>
         </div>
       ))}
 
       <div class="card" style={{ marginTop: 28, background: "#E3F1EA", border: "none" }}>
         <p style={{ margin: 0, fontWeight: 600 }}>O preço já está na tela.</p>
         <p style={{ margin: "6px 0 0", color: "#4A4640", fontSize: 15 }}>
-          Cada aula mostra o valor. Você escolhe sabendo quanto custa.
+          Cada procedimento mostra o valor. Você agenda sabendo quanto custa.
         </p>
       </div>
 
       <footer style={{ marginTop: 32, paddingTop: 16, borderTop: "1px solid #D4CEC2", color: "#57534C", fontSize: 14 }}>
-        <p style={{ margin: 0 }}>estudio.facin.app. Agendamento e gestão para estúdios.</p>
+        <p style={{ margin: 0 }}>
+          odontologia.facin.app é a plataforma de agendamento e gestão para consultórios odontológicos.
+        </p>
         <p style={{ margin: "8px 0 0" }}>
           <a href="/privacidade" style={{ color: "#12663D" }}>Política de Privacidade</a>
           {" · "}
