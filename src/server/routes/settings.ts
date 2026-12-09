@@ -1,6 +1,6 @@
 /**
- * Configurações do estúdio — horários, antecedência, lembretes, sinal,
- * retorno e assinatura. Só o dono (ver routes/owner.ts).
+ * Configurações do consultório — horários, antecedência, lembretes, sinal
+ * e retorno. Só o dono.
  */
 import { Hono } from "hono";
 import { get, query, run } from "../db.ts";
@@ -59,12 +59,6 @@ settingsRoutes.put("/api/settings", async (c) => {
     next.sinal_tipo = parsed;
   }
   if (typeof body.sinal_valor === "number" && body.sinal_valor >= 0) next.sinal_valor = body.sinal_valor;
-  if (typeof body.assinatura_nome === "string") next.assinatura_nome = body.assinatura_nome.slice(0, 120);
-  if (typeof body.assinatura_preco === "number" && body.assinatura_preco >= 0) next.assinatura_preco = body.assinatura_preco;
-  if (typeof body.assinatura_aulas_mes === "number" && body.assinatura_aulas_mes >= 0) {
-    next.assinatura_aulas_mes = Math.floor(body.assinatura_aulas_mes);
-  }
-  if (typeof body.assinatura_ativo === "boolean") next.assinatura_ativo = body.assinatura_ativo;
   await saveSettings(tenant, next);
   return c.json({ ok: true, settings: next });
 });
@@ -73,7 +67,7 @@ settingsRoutes.get("/api/settings/folgas", async (c) => {
   if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
   const tenant = tenantId(c);
   const rows = await query(
-    "SELECT id, professor_id, dia_semana FROM folgas_professor WHERE tenant_id = ? ORDER BY professor_id, dia_semana",
+    "SELECT id, dentista_id, dia_semana FROM folgas_dentista WHERE tenant_id = ? ORDER BY dentista_id, dia_semana",
     [tenant],
   );
   return c.json({ folgas: rows });
@@ -82,18 +76,18 @@ settingsRoutes.get("/api/settings/folgas", async (c) => {
 settingsRoutes.post("/api/settings/folgas", async (c) => {
   if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
   const tenant = tenantId(c);
-  const body = await c.req.json().catch(() => null) as { professor_id?: number; dia_semana?: number } | null;
-  const professorId = Number(body?.professor_id ?? 0);
+  const body = await c.req.json().catch(() => null) as { dentista_id?: number; dia_semana?: number } | null;
+  const dentistaId = Number(body?.dentista_id ?? 0);
   const dia = Number(body?.dia_semana ?? -1);
-  if (!Number.isInteger(professorId) || professorId <= 0) return c.json({ error: "Escolha o professor." }, 400);
+  if (!Number.isInteger(dentistaId) || dentistaId <= 0) return c.json({ error: "Escolha o dentista." }, 400);
   if (!Number.isInteger(dia) || dia < 0 || dia > 6) return c.json({ error: "Dia inválido." }, 400);
-  const professor = await get<{ id: number }>(
-    "SELECT id FROM professores WHERE id = ? AND tenant_id = ?", [professorId, tenant],
+  const dentista = await get<{ id: number }>(
+    "SELECT id FROM dentistas WHERE id = ? AND tenant_id = ?", [dentistaId, tenant],
   );
-  if (!professor) return c.json({ error: "Professor não encontrado." }, 404);
+  if (!dentista) return c.json({ error: "Dentista não encontrado." }, 404);
   await run(
-    "INSERT OR IGNORE INTO folgas_professor (tenant_id, professor_id, dia_semana) VALUES (?, ?, ?)",
-    [tenant, professorId, dia],
+    "INSERT OR IGNORE INTO folgas_dentista (tenant_id, dentista_id, dia_semana) VALUES (?, ?, ?)",
+    [tenant, dentistaId, dia],
   );
   return c.json({ ok: true }, 201);
 });
@@ -101,7 +95,7 @@ settingsRoutes.post("/api/settings/folgas", async (c) => {
 settingsRoutes.delete("/api/settings/folgas/:id", async (c) => {
   if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
   const tenant = tenantId(c);
-  await run("DELETE FROM folgas_professor WHERE id = ? AND tenant_id = ?", [Number(c.req.param("id")), tenant]);
+  await run("DELETE FROM folgas_dentista WHERE id = ? AND tenant_id = ?", [Number(c.req.param("id")), tenant]);
   return c.json({ ok: true });
 });
 

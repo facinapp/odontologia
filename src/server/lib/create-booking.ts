@@ -1,34 +1,38 @@
 /**
- * Criação de agendamento — a regra de negócio central do estúdio.
+ * Criação de agendamento — a regra de negócio central da odontologia.
  *
- * Valida: nome, telefone com DDD, aula, professor, data e hora, termo de
- * responsabilidade aceito. Resolve o aluno pelo telefone (cria quando não
- * existe). Verifica capacidade da aula: turma cheia -> lista de espera.
- * Resolve o pagamento da aula, nesta ordem: crédito de pacote válido ->
- * assinatura ativa com aulas no mês -> avulso (preço da aula). Sinal via
- * Pix conforme as configurações (sem FACIN_PIX_CHAVE, o agendamento segue
- * com sinal_status=isento).
+ * Valida: nome, telefone com DDD, procedimento, dentista, data e hora,
+ * termo aceito. Resolve o paciente pelo telefone (cria quando não existe,
+ * com número próprio do consultório). Verifica conflito de horário do
+ * dentista pela duração do procedimento. Resolve o pagamento nesta ordem:
+ * crédito de pacote válido -> avulso (preço do procedimento). Sinal via
+ * Pix conforme as configurações e o flag exige_sinal do procedimento
+ * (sem FACIN_PIX_CHAVE, o agendamento segue com sinal_status=isento).
  */
 import { get, query, run } from "../db.ts";
 import { digitsOnly, isValidDateBR, isValidTimeBR, isValidPhoneBR, minutesToTime } from "../../shared/format.ts";
 import { nextBookingIdentifier } from "./identifiers.ts";
 import { getSettings, horarioDoDia, isFolga, type Settings } from "./settings.ts";
-import { vagasOcupadas } from "./bookings.ts";
-import { calcularSinal, mesDe } from "./retencao.ts";
+import { dentistaOcupado, getBooking, calcularComissao } from "./bookings.ts";
+import { calcularSinal } from "./retencao.ts";
 import { buildPixPayload } from "./pix.ts";
+import { nextPacienteNumero } from "../seed.ts";
 
 export interface CreateBookingInput {
   tenant: string;
   nome: string;
   telefone: string;
   email?: string;
-  aulaId: number;
-  professorId: number;
+  procedimentoId: number;
+  dentistaId: number;
   data: string;
   hora: string;
   observacoes?: string;
   termoAceito: boolean;
   origem?: string;
+  retornoDeId?: number;
+  /** Quando true, não rejeita data/hora no passado (usado para retornos marcados). */
+  permitirPassado?: boolean;
 }
 
 export interface CreateBookingResult {
@@ -36,8 +40,7 @@ export interface CreateBookingResult {
   error?: string;
   bookingId?: number;
   identifier?: string;
-  alunoId?: number;
-  listaEspera?: boolean;
+  pacienteId?: number;
   creditoOrigem?: string;
   total?: number;
   sinalValor?: number;
@@ -45,15 +48,15 @@ export interface CreateBookingResult {
   pixPayload?: string;
 }
 
-interface AulaRow {
+interface ProcedimentoRow {
   id: number;
   name: string;
   duration: number;
   price: number;
-  capacidade: number;
+  exige_sinal: number;
 }
 
-interface ProfessorRow {
+interface DentistaRow {
   id: number;
   name: string;
   comissao_percent: number;
@@ -66,40 +69,15 @@ export function isPastDateTime(dateISO: string, timeHHMM: string, now: Date): bo
   return slot.getTime() < now.getTime();
 }
 
-/** Quantas aulas o aluno já usou da assinatura neste mês. */
-async function assinaturaUsoNoMes(tenant: string, alunoId: number, mes: string): Promise<number> {
-  const row = await get<{ count: number }>(
-    `SELECT COUNT(*) as count FROM agendamentos
-     WHERE tenant_id = ? AND aluno_id = ? AND credito_origem = 'assinatura'
-       AND status IN ('agendado', 'confirmado', 'concluido') AND substr(scheduled_date, 1, 7) = ?`,
-    [tenant, alunoId, mes],
-  );
-  return row?.count ?? 0;
-}
-
-/** Pacote válido do aluno com créditos (o mais antigo primeiro). */
-async function pacoteComCredito(tenant: string, alunoId: number, hojeISO: string): Promise<{ id: number; creditos_restantes: number } | null> {
+/** Pacote válido do paciente com créditos (o mais antigo primeiro). */
+async function pacoteComCredito(tenant: string, pacienteId: number, hojeISO: string): Promise<{ id: number; creditos_restantes: number } | null> {
   const rows = await query<{ id: number; creditos_restantes: number }>(
-    `SELECT id, creditos_restantes FROM pacotes_alunos
-     WHERE tenant_id = ? AND aluno_id = ? AND creditos_restantes > 0 AND valido_ate >= ?
+    `SELECT id, creditos_restantes FROM pacotes_pacientes
+     WHERE tenant_id = ? AND paciente_id = ? AND creditos_restantes > 0 AND valido_ate >= ?
      ORDER BY comprado_em ASC, id ASC LIMIT 1`,
-    [tenant, alunoId, hojeISO],
+    [tenant, pacienteId, hojeISO],
   );
   return rows[0] ?? null;
-}
-
-/** Assinatura ativa do aluno com aulas restantes no mês. */
-async function assinaturaComAulas(tenant: string, alunoId: number, mes: string): Promise<{ id: number; aulas_mes: number } | null> {
-  const rows = await query<{ id: number; aulas_mes: number }>(
-    `SELECT id, aulas_mes FROM assinaturas
-     WHERE tenant_id = ? AND aluno_id = ? AND ativa = 1 ORDER BY inicio DESC LIMIT 1`,
-    [tenant, alunoId],
-  );
-  const assinatura = rows[0];
-  if (!assinatura) return null;
-  if (assinatura.aulas_mes === 0) return assinatura;
-  const usados = await assinaturaUsoNoMes(tenant, alunoId, mes);
-  return usados < assinatura.aulas_mes ? assinatura : null;
 }
 
 export async function createBooking(
@@ -113,83 +91,88 @@ export async function createBooking(
   if (nome.length < 2) return { ok: false, error: "Informe o nome completo." };
   if (!isValidPhoneBR(telefone)) return { ok: false, error: "Informe o telefone com DDD." };
   if (!input.termoAceito) return { ok: false, error: "É preciso aceitar o termo de responsabilidade." };
-  if (!Number.isInteger(input.aulaId) || input.aulaId <= 0) return { ok: false, error: "Escolha a aula." };
-  if (!Number.isInteger(input.professorId) || input.professorId <= 0) return { ok: false, error: "Escolha o professor." };
+  if (!Number.isInteger(input.procedimentoId) || input.procedimentoId <= 0) {
+    return { ok: false, error: "Escolha o procedimento." };
+  }
+  if (!Number.isInteger(input.dentistaId) || input.dentistaId <= 0) {
+    return { ok: false, error: "Escolha o dentista." };
+  }
   if (!isValidDateBR(input.data)) return { ok: false, error: "Data inválida." };
   if (!isValidTimeBR(input.hora)) return { ok: false, error: "Hora inválida." };
 
-  const aula = await get<AulaRow>(
-    "SELECT id, name, duration, price, capacidade FROM aulas WHERE id = ? AND tenant_id = ?",
-    [input.aulaId, tenant],
+  const procedimento = await get<ProcedimentoRow>(
+    "SELECT id, name, duration, price, exige_sinal FROM procedimentos WHERE id = ? AND tenant_id = ?",
+    [input.procedimentoId, tenant],
   );
-  if (!aula) return { ok: false, error: "Aula não encontrada." };
-  const professor = await get<ProfessorRow>(
-    "SELECT id, name, comissao_percent FROM professores WHERE id = ? AND tenant_id = ?",
-    [input.professorId, tenant],
+  if (!procedimento) return { ok: false, error: "Procedimento não encontrado." };
+  const dentista = await get<DentistaRow>(
+    "SELECT id, name, comissao_percent FROM dentistas WHERE id = ? AND tenant_id = ?",
+    [input.dentistaId, tenant],
   );
-  if (!professor) return { ok: false, error: "Professor não encontrado." };
+  if (!dentista) return { ok: false, error: "Dentista não encontrado." };
 
   const settings: Settings = await getSettings(tenant);
   const dia = horarioDoDia(settings, input.data);
-  if (!dia) return { ok: false, error: "O estúdio não abre neste dia." };
+  if (!dia) return { ok: false, error: "O consultório não abre neste dia." };
   if (input.hora < dia.inicio || input.hora >= dia.fim) {
     return { ok: false, error: `Horário fora do funcionamento (${dia.inicio} às ${dia.fim}).` };
   }
   const fimHora = minutesToTime(
-    Number(input.hora.slice(0, 2)) * 60 + Number(input.hora.slice(3, 5)) + aula.duration,
+    Number(input.hora.slice(0, 2)) * 60 + Number(input.hora.slice(3, 5)) + procedimento.duration,
   );
-  if (fimHora > dia.fim) return { ok: false, error: "A aula termina depois do fechamento." };
-  if (await isFolga(tenant, professor.id, input.data)) {
-    return { ok: false, error: "O professor não atende neste dia." };
+  if (fimHora > dia.fim) return { ok: false, error: "O procedimento termina depois do fechamento." };
+  if (await isFolga(tenant, dentista.id, input.data)) {
+    return { ok: false, error: "O dentista não atende neste dia." };
   }
-  if (isPastDateTime(input.data, input.hora, now)) {
-    return { ok: false, error: "Escolha um horário no futuro." };
+  if (!input.permitirPassado) {
+    if (isPastDateTime(input.data, input.hora, now)) {
+      return { ok: false, error: "Escolha um horário no futuro." };
+    }
+    const antecedenciaMs = settings.antecedencia_minima_min * 60 * 1000;
+    const [y, m, d] = input.data.split("-").map(Number);
+    const [hh, mm] = input.hora.split(":").map(Number);
+    const slot = new Date(y, m - 1, d, hh, mm, 0, 0);
+    if (slot.getTime() - now.getTime() < antecedenciaMs) {
+      return { ok: false, error: `Agende com pelo menos ${settings.antecedencia_minima_min} min de antecedência.` };
+    }
   }
-  const antecedenciaMs = settings.antecedencia_minima_min * 60 * 1000;
-  const [y, m, d] = input.data.split("-").map(Number);
-  const [hh, mm] = input.hora.split(":").map(Number);
-  const slot = new Date(y, m - 1, d, hh, mm, 0, 0);
-  if (slot.getTime() - now.getTime() < antecedenciaMs) {
-    return { ok: false, error: `Agende com pelo menos ${settings.antecedencia_minima_min} min de antecedência.` };
+  if (await dentistaOcupado(tenant, dentista.id, input.data, input.hora, fimHora)) {
+    return { ok: false, error: "Este horário invade outra consulta do dentista." };
   }
 
-  let aluno = await get<{ id: number; name: string; assinante: number }>(
-    "SELECT id, name, assinante FROM alunos WHERE tenant_id = ? AND phone = ?",
+  let paciente = await get<{ id: number; name: string }>(
+    "SELECT id, name FROM pacientes WHERE tenant_id = ? AND phone = ?",
     [tenant, telefone],
   );
-  if (!aluno) {
+  if (!paciente) {
+    const numero = await nextPacienteNumero(tenant);
     const res = await run(
-      "INSERT INTO alunos (tenant_id, name, email, phone) VALUES (?, ?, ?, ?)",
-      [tenant, nome, (input.email ?? "").trim(), telefone],
+      "INSERT INTO pacientes (tenant_id, numero, name, email, phone) VALUES (?, ?, ?, ?, ?)",
+      [tenant, numero, nome, (input.email ?? "").trim(), telefone],
     );
-    aluno = { id: Number(res.lastInsertRowid), name: nome, assinante: 0 };
-  } else if (aluno.name !== nome) {
-    await run("UPDATE alunos SET name = ? WHERE id = ? AND tenant_id = ?", [nome, aluno.id, tenant]);
+    paciente = { id: Number(res.lastInsertRowid), name: nome };
+  } else if (paciente.name !== nome) {
+    await run("UPDATE pacientes SET name = ? WHERE id = ? AND tenant_id = ?", [nome, paciente.id, tenant]);
   }
 
-  const ocupadas = await vagasOcupadas(tenant, aula.id, professor.id, input.data, input.hora);
-  const listaEspera = ocupadas >= aula.capacidade;
-
   const hojeISO = now.toISOString().slice(0, 10);
-  const mes = mesDe(input.data);
   let creditoOrigem = "avulso";
-  let total = aula.price;
+  let total = procedimento.price;
   let pacoteUsado: { id: number; creditos_restantes: number } | null = null;
-  if (!listaEspera) {
-    pacoteUsado = await pacoteComCredito(tenant, aluno.id, hojeISO);
+  if (input.origem !== "retorno") {
+    pacoteUsado = await pacoteComCredito(tenant, paciente.id, hojeISO);
     if (pacoteUsado) {
       creditoOrigem = "pacote";
       total = 0;
-    } else {
-      const assinatura = await assinaturaComAulas(tenant, aluno.id, mes);
-      if (assinatura) {
-        creditoOrigem = "assinatura";
-        total = 0;
-      }
     }
   }
 
-  const sinalValor = total > 0 ? calcularSinal(settings.sinal_tipo, settings.sinal_valor, total) : 0;
+  const precisaSinal = procedimento.exige_sinal === 1 || settings.sinal_tipo !== "nenhum";
+  const sinalValor = total > 0 && precisaSinal
+    ? (procedimento.exige_sinal === 1 && settings.sinal_tipo === "nenhum"
+      ? calcularSinal("percentual", 20, total)
+      : calcularSinal(settings.sinal_tipo, settings.sinal_valor, total))
+    : 0;
   const pixChave = typeof env.FACIN_PIX_CHAVE === "string" ? env.FACIN_PIX_CHAVE : "";
   const pixNome = typeof env.FACIN_PIX_NOME === "string" ? env.FACIN_PIX_NOME : "";
   const pixCidade = typeof env.FACIN_PIX_CIDADE === "string" ? env.FACIN_PIX_CIDADE : "";
@@ -202,18 +185,17 @@ export async function createBooking(
   const sinalStatus = sinalValor <= 0 ? "isento" : pixPayload ? "pendente" : "isento";
 
   const identifier = await nextBookingIdentifier();
-  const status = listaEspera ? "lista_espera" : "agendado";
   const res = await run(
-    `INSERT INTO agendamentos (tenant_id, identifier, aluno_id, aula_id, professor_id, scheduled_date, start_time, end_time, status, origem, observacoes, termo_aceito, total, credito_origem, sinal_valor, sinal_status, sinal_pix)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
-    [tenant, identifier, aluno.id, aula.id, professor.id, input.data, input.hora, fimHora, status,
+    `INSERT INTO agendamentos (tenant_id, identifier, paciente_id, procedimento_id, dentista_id, scheduled_date, start_time, end_time, status, origem, observacoes, termo_aceito, total, credito_origem, sinal_valor, sinal_status, sinal_pix, retorno_de_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'agendado', ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
+    [tenant, identifier, paciente.id, procedimento.id, dentista.id, input.data, input.hora, fimHora,
      input.origem ?? "agendamento_publico", (input.observacoes ?? "").trim(), total, creditoOrigem,
-     sinalValor, sinalStatus, sinalPix],
+     sinalValor, sinalStatus, sinalPix, input.retornoDeId ?? 0],
   );
   const bookingId = Number(res.lastInsertRowid);
   if (pacoteUsado) {
     await run(
-      "UPDATE pacotes_alunos SET creditos_restantes = creditos_restantes - 1 WHERE id = ? AND tenant_id = ?",
+      "UPDATE pacotes_pacientes SET creditos_restantes = creditos_restantes - 1 WHERE id = ? AND tenant_id = ?",
       [pacoteUsado.id, tenant],
     );
   }
@@ -221,8 +203,7 @@ export async function createBooking(
     ok: true,
     bookingId,
     identifier,
-    alunoId: aluno.id,
-    listaEspera,
+    pacienteId: paciente.id,
     creditoOrigem,
     total,
     sinalValor,
@@ -231,10 +212,10 @@ export async function createBooking(
   };
 }
 
-/** Cancela um agendamento e devolve o crédito (pacote ou assinatura). */
+/** Cancela um agendamento e devolve o crédito do pacote. */
 export async function cancelBooking(tenant: string, bookingId: number): Promise<boolean> {
-  const booking = await get<{ id: number; status: string; credito_origem: string; aluno_id: number; aula_id: number; professor_id: number; scheduled_date: string; start_time: string }>(
-    "SELECT id, status, credito_origem, aluno_id, aula_id, professor_id, scheduled_date, start_time FROM agendamentos WHERE id = ? AND tenant_id = ?",
+  const booking = await get<{ id: number; status: string; credito_origem: string; paciente_id: number }>(
+    "SELECT id, status, credito_origem, paciente_id FROM agendamentos WHERE id = ? AND tenant_id = ?",
     [bookingId, tenant],
   );
   if (!booking || booking.status === "concluido" || booking.status === "cancelado") return false;
@@ -244,16 +225,95 @@ export async function cancelBooking(tenant: string, bookingId: number): Promise<
   );
   if (booking.credito_origem === "pacote") {
     const pacote = await get<{ id: number }>(
-      `SELECT id FROM pacotes_alunos WHERE tenant_id = ? AND aluno_id = ?
+      `SELECT id FROM pacotes_pacientes WHERE tenant_id = ? AND paciente_id = ?
        ORDER BY comprado_em DESC, id DESC LIMIT 1`,
-      [tenant, booking.aluno_id],
+      [tenant, booking.paciente_id],
     );
     if (pacote) {
       await run(
-        "UPDATE pacotes_alunos SET creditos_restantes = creditos_restantes + 1 WHERE id = ? AND tenant_id = ?",
+        "UPDATE pacotes_pacientes SET creditos_restantes = creditos_restantes + 1 WHERE id = ? AND tenant_id = ?",
         [pacote.id, tenant],
       );
     }
   }
   return true;
+}
+
+/**
+ * Conclui a consulta: grava forma de pagamento, comissão, entrada no
+ * prontuário e, se informado, agenda o retorno.
+ */
+export async function concluirConsulta(
+  tenant: string,
+  bookingId: number,
+  opts: {
+    formaPagamento: string;
+    denteRegiao?: string;
+    observacoesProntuario?: string;
+    retornoData?: string;
+    retornoDias?: number;
+  },
+  env: Record<string, unknown> = {},
+): Promise<{ ok: boolean; error?: string; retornoId?: number }> {
+  const booking = await getBooking(tenant, bookingId);
+  if (!booking) return { ok: false, error: "Agendamento não encontrado." };
+  if (booking.status !== "confirmado") {
+    return { ok: false, error: "Só dá para concluir uma consulta confirmada." };
+  }
+  const forma = (opts.formaPagamento ?? "").trim();
+  if (!forma) return { ok: false, error: "Informe a forma de pagamento para concluir." };
+
+  const dentista = await get<{ comissao_percent: number }>(
+    "SELECT comissao_percent FROM dentistas WHERE id = ? AND tenant_id = ?",
+    [booking.dentista_id, tenant],
+  );
+  const comissao = calcularComissao(booking.total, dentista?.comissao_percent ?? 0);
+  await run(
+    "UPDATE agendamentos SET status = 'concluido', forma_pagamento = ?, comissao_valor = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
+    [forma, comissao, bookingId, tenant],
+  );
+
+  let retornoData = (opts.retornoData ?? "").trim();
+  if (!retornoData && Number.isInteger(opts.retornoDias) && (opts.retornoDias ?? 0) > 0) {
+    const base = new Date(`${booking.scheduled_date}T12:00:00`);
+    base.setDate(base.getDate() + Number(opts.retornoDias));
+    const p = (n: number) => String(n).padStart(2, "0");
+    retornoData = `${base.getFullYear()}-${p(base.getMonth() + 1)}-${p(base.getDate())}`;
+  }
+
+  await run(
+    `INSERT INTO prontuario (tenant_id, paciente_id, agendamento_id, procedimento_id, dentista_id, procedimento_nome, dentista_nome, data_atendimento, dente_regiao, observacoes, retorno_data)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      tenant, booking.paciente_id, booking.id, booking.procedimento_id, booking.dentista_id,
+      booking.procedimento_name, booking.dentista_name, booking.scheduled_date,
+      (opts.denteRegiao ?? "").trim(),
+      (opts.observacoesProntuario ?? booking.observacoes ?? "").trim(),
+      retornoData,
+    ],
+  );
+
+  let retornoId: number | undefined;
+  if (retornoData && isValidDateBR(retornoData)) {
+    const retorno = await createBooking(
+      {
+        tenant,
+        nome: booking.paciente_name,
+        telefone: booking.paciente_phone,
+        procedimentoId: booking.procedimento_id,
+        dentistaId: booking.dentista_id,
+        data: retornoData,
+        hora: booking.start_time,
+        observacoes: `Retorno da consulta ${booking.identifier}`,
+        termoAceito: true,
+        origem: "retorno",
+        retornoDeId: booking.id,
+        permitirPassado: true,
+      },
+      env,
+    );
+    if (retorno.ok) retornoId = retorno.bookingId;
+  }
+
+  return { ok: true, retornoId };
 }

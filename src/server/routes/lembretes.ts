@@ -35,7 +35,7 @@ lembretesRoutes.post("/api/lembretes/gerar", async (c) => {
     return c.json({ error: "Informe o agendamento." }, 400);
   }
   const settings = await getSettings(tenant);
-  const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || "Estúdio Piloto";
+  const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || "Odontologia Piloto";
   const apt = await carregarAgendamentoFila(tenant, agendamentoId);
   if (!apt) return c.json({ error: "Agendamento não encontrado." }, 404);
   const total = await gerarFilaParaAgendamento(tenant, shopName, apt, settings.lembrete_janelas);

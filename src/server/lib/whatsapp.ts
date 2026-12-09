@@ -1,10 +1,10 @@
 /**
  * Mensagens de WhatsApp — só texto pronto + link wa.me.
  *
- * REGRA PERMANENTE (correção do Tales, 06/12): não há envio automático
- * de WhatsApp. O app nunca envia sozinho: ele monta a mensagem e abre o
- * wa.me no WhatsApp do celular do dono, pelo número do próprio estúdio,
- * sem custo e sem conta Business. Ver lib/lembretes.ts.
+ * REGRA PERMANENTE: não há envio automático de WhatsApp. O app nunca envia
+ * sozinho: ele monta a mensagem e abre o wa.me no WhatsApp do celular do
+ * dono, pelo número do próprio consultório, sem custo e sem conta Business.
+ * Ver lib/lembretes.ts.
  */
 import { digitsOnly, formatISODateBR } from "../../shared/format.ts";
 
@@ -24,22 +24,22 @@ export interface BookingMessageOpts {
   startTime: string;
 }
 
-/** Confirmação do agendamento (dono -> aluno). */
+/** Confirmação do agendamento (dono -> paciente). */
 export function confirmationMessage(opts: BookingMessageOpts): string {
   const date = formatISODateBR(opts.date);
   return (
     `Oi, ${opts.clientName}! Aqui é da ${opts.shopName}. ` +
-    `Sua aula de ${opts.className} com ${opts.professorName} está marcada para ${date} às ${opts.startTime}. ` +
+    `Seu procedimento de ${opts.className} com ${opts.professorName} está marcado para ${date} às ${opts.startTime}. ` +
     `Qualquer coisa, responde aqui.`
   );
 }
 
-/** Lembrete da aula (dono -> aluno). */
+/** Lembrete do procedimento (dono -> paciente). */
 export function reminderMessage(opts: BookingMessageOpts): string {
   const date = formatISODateBR(opts.date);
   return (
-    `Oi, ${opts.clientName}! Lembrando da sua aula de ${opts.className} com ${opts.professorName} ` +
-    `amanhã, ${date}, às ${opts.startTime}. Te esperamos na ${opts.shopName}!`
+    `Oi, ${opts.clientName}! Lembrando do seu procedimento de ${opts.className} com ${opts.professorName} ` +
+    `em ${date}, às ${opts.startTime}. Te esperamos na ${opts.shopName}.`
   );
 }
 
@@ -48,7 +48,7 @@ export function confirmacaoDonoMessage(opts: BookingMessageOpts): string {
   const date = formatISODateBR(opts.date);
   return (
     `Oi, ${opts.clientName}! Aqui é da ${opts.shopName}. ` +
-    `Sua aula de ${opts.className} com ${opts.professorName} está marcada para ${date} às ${opts.startTime}. ` +
+    `Seu procedimento de ${opts.className} com ${opts.professorName} está marcado para ${date} às ${opts.startTime}. ` +
     `Qualquer coisa, responde aqui.`
   );
 }

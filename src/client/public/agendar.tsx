@@ -1,6 +1,6 @@
-/** Agenda pública em 3 passos: aula, horário, seus dados. */
+/** Agenda pública em 3 passos: procedimento, horário, dados do paciente. */
 import { useEffect, useState } from "preact/hooks";
-import { api, type Aula, type Professor, type Agendamento } from "../api";
+import { api, type Procedimento, type Dentista, type Agendamento } from "../api";
 
 function formatBRL(value: number): string {
   return (value ?? 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
@@ -37,44 +37,49 @@ function formatISODateBR(iso: string): string {
 
 interface Slot {
   hora: string;
-  vagas_restantes: number;
-  professores: { id: number; name: string }[];
+  dentistas: { id: number; name: string }[];
 }
 
 export function Agendar() {
   const params = new URLSearchParams(window.location.search);
   const tenantParam = params.get("tenant") ?? "";
   const [passo, setPasso] = useState(1);
-  const [aulas, setAulas] = useState<Aula[]>([]);
-  const [professores, setProfessores] = useState<Professor[]>([]);
-  const [aulaId, setAulaId] = useState(0);
-  const [professorId, setProfessorId] = useState(0);
+  const [procedimentos, setProcedimentos] = useState<Procedimento[]>([]);
+  const [dentistas, setDentistas] = useState<Dentista[]>([]);
+  const [procedimentoId, setProcedimentoId] = useState(0);
+  const [dentistaId, setDentistaId] = useState(0);
   const [data, setData] = useState("");
   const [slots, setSlots] = useState<Slot[]>([]);
   const [hora, setHora] = useState("");
   const [nome, setNome] = useState("");
   const [telefone, setTelefone] = useState("");
+  const [email, setEmail] = useState("");
   const [observacoes, setObservacoes] = useState("");
   const [termo, setTermo] = useState(false);
   const [erro, setErro] = useState("");
   const [carregando, setCarregando] = useState(false);
   const [sucesso, setSucesso] = useState<null | {
-    identifier: string; lista_espera: boolean; credito_origem: string;
-    total: number; sinal_valor: number; pix_payload: string; booking: Agendamento | null;
+    identifier: string;
+    credito_origem: string;
+    total: number;
+    sinal_valor: number;
+    pix_payload: string;
+    booking: Agendamento | null;
   }>(null);
 
   const qs = tenantParam ? `?tenant=${encodeURIComponent(tenantParam)}` : "";
+  const tenantSuffix = tenantParam ? `&tenant=${encodeURIComponent(tenantParam)}` : "";
 
   useEffect(() => {
-    api<{ aulas: Aula[] }>("GET", `/api/public/aulas${qs}`)
-      .then((d) => setAulas(d.aulas))
+    api<{ procedimentos: Procedimento[] }>("GET", `/api/public/procedimentos${qs}`)
+      .then((d) => setProcedimentos(d.procedimentos))
       .catch((e) => setErro(e.message));
-    api<{ professores: Professor[] }>("GET", `/api/public/professores${qs}`)
-      .then((d) => setProfessores(d.professores))
+    api<{ dentistas: Dentista[] }>("GET", `/api/public/dentistas${qs}`)
+      .then((d) => setDentistas(d.dentistas))
       .catch(() => {});
   }, []);
 
-  async function buscarHorarios(aula: number, professor: number, dataBR: string) {
+  async function buscarHorarios(procId: number, dentId: number, dataBR: string) {
     const iso = parseDateBR(dataBR);
     if (!iso) return;
     setCarregando(true);
@@ -82,7 +87,7 @@ export function Agendar() {
     try {
       const d = await api<{ horarios: Slot[] }>(
         "GET",
-        `/api/public/disponibilidade?aula_id=${aula}&professor_id=${professor}&data=${iso}${tenantParam ? `&tenant=${encodeURIComponent(tenantParam)}` : ""}`,
+        `/api/public/disponibilidade?procedimento_id=${procId}&dentista_id=${dentId}&data=${iso}${tenantSuffix}`,
       );
       setSlots(d.horarios);
     } catch (e) {
@@ -93,11 +98,18 @@ export function Agendar() {
     }
   }
 
-  function escolherAula(id: number) {
-    setAulaId(id);
+  function escolherProcedimento(id: number) {
+    setProcedimentoId(id);
     setHora("");
     setSlots([]);
     setPasso(2);
+  }
+
+  function escolherHorario(slot: Slot) {
+    setHora(slot.hora);
+    if (dentistaId === 0 && slot.dentistas.length === 1) {
+      setDentistaId(slot.dentistas[0].id);
+    }
   }
 
   async function confirmar() {
@@ -106,12 +118,24 @@ export function Agendar() {
     try {
       const iso = parseDateBR(data);
       if (!iso) throw new Error("Data inválida.");
+      if (dentistaId === 0) throw new Error("Escolha o dentista para este horário.");
       const d = await api<{
-        identifier: string; lista_espera: boolean; credito_origem: string;
-        total: number; sinal_valor: number; pix_payload: string; booking: Agendamento | null;
+        identifier: string;
+        credito_origem: string;
+        total: number;
+        sinal_valor: number;
+        pix_payload: string;
+        booking: Agendamento | null;
       }>("POST", "/api/public/agendamentos", {
-        nome, telefone, aula_id: aulaId, professor_id: professorId,
-        data: iso, hora, observacoes, termo_aceito: termo,
+        nome,
+        telefone,
+        email: email.trim() || undefined,
+        procedimento_id: procedimentoId,
+        dentista_id: dentistaId,
+        data: iso,
+        hora,
+        observacoes,
+        termo_aceito: termo,
       });
       setSucesso(d);
     } catch (e) {
@@ -121,33 +145,33 @@ export function Agendar() {
     }
   }
 
-  const aula = aulas.find((a) => a.id === aulaId);
-  const professor = professores.find((p) => p.id === professorId);
+  const procedimento = procedimentos.find((p) => p.id === procedimentoId);
+  const dentista = dentistas.find((d) => d.id === dentistaId);
+  const slotAtual = slots.find((s) => s.hora === hora);
 
   if (sucesso) {
     return (
       <div style={{ maxWidth: 480, margin: "0 auto", padding: "20px" }}>
         <p style={{ fontWeight: 700, fontSize: 28, color: "#12663D", margin: "24px 0 8px" }}>facin</p>
-        <h1 style={{ fontSize: 28, margin: "0 0 8px" }}>
-          {sucesso.lista_espera ? "Você entrou na lista de espera" : "Aula marcada"}
-        </h1>
+        <h1 style={{ fontSize: 28, margin: "0 0 8px" }}>Consulta marcada</h1>
         <p style={{ color: "#4A4640", fontSize: 17 }}>
-          {sucesso.lista_espera
-            ? "A turma estava cheia. Assim que abrir uma vaga, o estúdio te avisa."
-            : "Seu horário está reservado. O estúdio confirma por WhatsApp."}
+          Seu horário está reservado. O consultório confirma por WhatsApp.
         </p>
         <div class="card" style={{ marginTop: 20 }}>
           <p style={{ margin: 0, color: "#57534C", fontSize: 14 }}>Seu código</p>
           <p class="font-mono" style={{ margin: "4px 0 0", fontSize: 24, fontWeight: 700 }}>{sucesso.identifier}</p>
           {sucesso.booking && (
             <p style={{ margin: "12px 0 0", color: "#4A4640" }}>
-              {sucesso.booking.aula_name} com {sucesso.booking.professor_name}, {formatISODateBR(sucesso.booking.scheduled_date)} às {sucesso.booking.start_time}
+              {sucesso.booking.procedimento_name} com {sucesso.booking.dentista_name},{" "}
+              {formatISODateBR(sucesso.booking.scheduled_date)} às {sucesso.booking.start_time}
             </p>
           )}
           <p style={{ margin: "8px 0 0", color: "#4A4640" }}>
-            {sucesso.credito_origem === "pacote" && "Pago com o seu pacote de aulas."}
-            {sucesso.credito_origem === "assinatura" && "Pago com a sua assinatura."}
-            {sucesso.credito_origem === "avulso" && `Total: ${formatBRL(sucesso.total)} — pague no estúdio.`}
+            {sucesso.credito_origem === "pacote" && "Pago com crédito do seu pacote de sessões."}
+            {sucesso.credito_origem === "avulso" && `Total: ${formatBRL(sucesso.total)} — pague no consultório.`}
+            {sucesso.credito_origem !== "pacote" && sucesso.credito_origem !== "avulso" && sucesso.credito_origem && (
+              <>Origem: {sucesso.credito_origem}</>
+            )}
           </p>
         </div>
         {sucesso.pix_payload && (
@@ -169,10 +193,10 @@ export function Agendar() {
           </div>
         )}
         <a href="/agendar" class="btn-primary" style={{ textDecoration: "none", marginTop: 20 }}>
-          Agendar outra aula
+          Agendar outra consulta
         </a>
         <p style={{ marginTop: 16, textAlign: "center" }}>
-          <a href="/" style={{ color: "#12663D" }}>Voltar para a página do estúdio</a>
+          <a href="/" style={{ color: "#12663D" }}>Voltar para a página do consultório</a>
         </p>
       </div>
     );
@@ -181,9 +205,9 @@ export function Agendar() {
   return (
     <div style={{ maxWidth: 480, margin: "0 auto", padding: "20px" }}>
       <p style={{ fontWeight: 700, fontSize: 28, color: "#12663D", margin: "24px 0 4px" }}>facin</p>
-      <h1 style={{ fontSize: 28, margin: "0 0 4px" }}>Agende sua aula</h1>
+      <h1 style={{ fontSize: 28, margin: "0 0 4px" }}>Agende sua consulta</h1>
       <p style={{ color: "#57534C", margin: "0 0 20px" }}>
-        {passo === 1 && "1 Aula"}
+        {passo === 1 && "1 Procedimento"}
         {passo === 2 && "2 Horário"}
         {passo === 3 && "3 Seus dados"}
       </p>
@@ -196,59 +220,61 @@ export function Agendar() {
 
       {passo === 1 && (
         <div>
-          <p style={{ color: "#4A4640" }}>Qual aula você quer fazer?</p>
-          {aulas.map((a) => (
+          <p style={{ color: "#4A4640" }}>Qual procedimento você precisa?</p>
+          {procedimentos.map((p) => (
             <button
-              key={a.id}
+              key={p.id}
               class="card"
               style={{ display: "block", width: "100%", textAlign: "left", marginBottom: 12, cursor: "pointer" }}
-              onClick={() => escolherAula(a.id)}
+              onClick={() => escolherProcedimento(p.id)}
             >
               <div style={{ display: "flex", justifyContent: "space-between", gap: 12 }}>
                 <div>
-                  <p style={{ margin: 0, fontWeight: 600, fontSize: 17 }}>{a.name}</p>
-                  <p style={{ margin: "4px 0 0", color: "#57534C", fontSize: 14 }}>{a.description}</p>
-                  <p style={{ margin: "8px 0 0", color: "#57534C", fontSize: 14 }}>
-                    {a.duration} min · até {a.capacidade} alunos
-                  </p>
+                  <p style={{ margin: 0, fontWeight: 600, fontSize: 17 }}>{p.name}</p>
+                  {p.description && (
+                    <p style={{ margin: "4px 0 0", color: "#57534C", fontSize: 14 }}>{p.description}</p>
+                  )}
+                  <p style={{ margin: "8px 0 0", color: "#57534C", fontSize: 14 }}>{p.duration} min</p>
                 </div>
-                <p class="font-mono" style={{ margin: 0, fontWeight: 700, whiteSpace: "nowrap" }}>{formatBRL(a.price)}</p>
+                <p class="font-mono" style={{ margin: 0, fontWeight: 700, whiteSpace: "nowrap" }}>{formatBRL(p.price)}</p>
               </div>
             </button>
           ))}
         </div>
       )}
 
-      {passo === 2 && aula && (
+      {passo === 2 && procedimento && (
         <div>
           <div class="card" style={{ marginBottom: 16 }}>
-            <p style={{ margin: 0, fontWeight: 600 }}>{aula.name}</p>
+            <p style={{ margin: 0, fontWeight: 600 }}>{procedimento.name}</p>
             <p style={{ margin: "4px 0 0", color: "#57534C", fontSize: 14 }}>
-              {aula.duration} min · {formatBRL(aula.price)} · até {aula.capacidade} alunos
+              {procedimento.duration} min · {formatBRL(procedimento.price)}
             </p>
             <button
               style={{ background: "none", border: "none", color: "#12663D", fontWeight: 600, padding: "8px 0 0", cursor: "pointer" }}
               onClick={() => setPasso(1)}
             >
-              Trocar de aula
+              Trocar de procedimento
             </button>
           </div>
 
-          <label class="label" htmlFor="professor">Professor</label>
+          <label class="label" htmlFor="dentista">Dentista</label>
           <select
-            id="professor"
+            id="dentista"
             class="field"
-            value={professorId}
+            value={dentistaId}
             onChange={(e) => {
               const id = Number((e.target as HTMLSelectElement).value);
-              setProfessorId(id);
+              setDentistaId(id);
               setHora("");
-              if (data) buscarHorarios(aulaId, id, data);
+              if (data) buscarHorarios(procedimentoId, id, data);
             }}
           >
-            <option value={0}>Qualquer professor</option>
-            {professores.map((p) => (
-              <option key={p.id} value={p.id}>{p.name} — {p.title}</option>
+            <option value={0}>Qualquer dentista</option>
+            {dentistas.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.name}{d.cro ? ` · CRO ${d.cro}` : ""} — {d.title}
+              </option>
             ))}
           </select>
 
@@ -264,7 +290,7 @@ export function Agendar() {
                 const v = formatDate((e.target as HTMLInputElement).value);
                 setData(v);
                 setHora("");
-                if (v.length === 10) buscarHorarios(aulaId, professorId, v);
+                if (v.length === 10) buscarHorarios(procedimentoId, dentistaId, v);
               }}
             />
           </div>
@@ -282,17 +308,30 @@ export function Agendar() {
                       height: 52, minWidth: 88, borderRadius: 12, cursor: "pointer",
                       border: hora === s.hora ? "2px solid #12663D" : "1px solid #B5AEA0",
                       background: hora === s.hora ? "#E3F1EA" : "#FAF8F4",
-                      fontWeight: 600, fontSize: 15,
+                      fontWeight: 600, fontSize: 15, padding: "8px 12px",
                     }}
-                    onClick={() => setHora(s.hora)}
+                    onClick={() => escolherHorario(s)}
                   >
                     {s.hora}
-                    <span style={{ display: "block", fontSize: 11, fontWeight: 400, color: "#57534C" }}>
-                      {s.vagas_restantes} {s.vagas_restantes === 1 ? "vaga" : "vagas"}
-                    </span>
                   </button>
                 ))}
               </div>
+            </div>
+          )}
+          {hora && dentistaId === 0 && slotAtual && slotAtual.dentistas.length > 1 && (
+            <div style={{ marginTop: 16 }}>
+              <label class="label" htmlFor="dent-slot">Dentista neste horário</label>
+              <select
+                id="dent-slot"
+                class="field"
+                value={dentistaId}
+                onChange={(e) => setDentistaId(Number((e.target as HTMLSelectElement).value))}
+              >
+                <option value={0}>Escolha...</option>
+                {slotAtual.dentistas.map((d) => (
+                  <option key={d.id} value={d.id}>{d.name}</option>
+                ))}
+              </select>
             </div>
           )}
           {data.length === 10 && !carregando && slots.length === 0 && (
@@ -302,7 +341,7 @@ export function Agendar() {
           <button
             class="btn-primary"
             style={{ marginTop: 20 }}
-            disabled={!hora}
+            disabled={!hora || (dentistaId === 0 && (!slotAtual || slotAtual.dentistas.length !== 1))}
             onClick={() => setPasso(3)}
           >
             Continuar
@@ -310,12 +349,14 @@ export function Agendar() {
         </div>
       )}
 
-      {passo === 3 && aula && (
+      {passo === 3 && procedimento && (
         <div>
           <div class="card" style={{ marginBottom: 16 }}>
-            <p style={{ margin: 0, fontWeight: 600 }}>{aula.name}{professor ? ` com ${professor.name}` : ""}</p>
+            <p style={{ margin: 0, fontWeight: 600 }}>
+              {procedimento.name}{dentista ? ` com ${dentista.name}` : ""}
+            </p>
             <p style={{ margin: "4px 0 0", color: "#57534C", fontSize: 14 }}>
-              {formatISODateBR(parseDateBR(data) ?? "")} às {hora} · {formatBRL(aula.price)}
+              {formatISODateBR(parseDateBR(data) ?? "")} às {hora} · {formatBRL(procedimento.price)}
             </p>
             <button
               style={{ background: "none", border: "none", color: "#12663D", fontWeight: 600, padding: "8px 0 0", cursor: "pointer" }}
@@ -325,7 +366,7 @@ export function Agendar() {
             </button>
           </div>
 
-          <label class="label" htmlFor="nome">Seu nome</label>
+          <label class="label" htmlFor="nome">Nome do paciente</label>
           <input
             id="nome"
             class="field"
@@ -347,11 +388,23 @@ export function Agendar() {
           </div>
 
           <div style={{ marginTop: 16 }}>
+            <label class="label" htmlFor="email">E-mail (opcional)</label>
+            <input
+              id="email"
+              class="field"
+              inputMode="email"
+              placeholder="voce@exemplo.com"
+              value={email}
+              onInput={(e) => setEmail((e.target as HTMLInputElement).value)}
+            />
+          </div>
+
+          <div style={{ marginTop: 16 }}>
             <label class="label" htmlFor="obs">Observações (opcional)</label>
             <input
               id="obs"
               class="field"
-              placeholder="Alguma limitação, lesão ou pedido?"
+              placeholder="Alergias, medicamentos, dor ou pedido especial"
               value={observacoes}
               onInput={(e) => setObservacoes((e.target as HTMLInputElement).value)}
             />
@@ -365,19 +418,19 @@ export function Agendar() {
               style={{ width: 20, height: 20, marginTop: 2, accentColor: "#12663D" }}
             />
             <span style={{ fontSize: 14, color: "#4A4640" }}>
-              Li e aceito o termo de responsabilidade: participo das aulas por minha conta e
-              informo ao professor qualquer limitação de saúde antes de começar.
+              Li e aceito o termo: informo ao dentista qualquer alergia, condição de saúde ou medicamento
+              em uso antes do atendimento.
             </span>
           </label>
 
-          <button class="btn-primary" style={{ marginTop: 20 }} disabled={carregando || !termo} onClick={confirmar}>
+          <button class="btn-primary" style={{ marginTop: 20 }} disabled={carregando || !termo || !nome || !telefone} onClick={confirmar}>
             {carregando ? "Confirmando..." : "Confirmar agendamento"}
           </button>
         </div>
       )}
 
       <p style={{ marginTop: 24, textAlign: "center", color: "#57534C", fontSize: 14 }}>
-        <a href="/" style={{ color: "#12663D" }}>Voltar para a página do estúdio</a>
+        <a href="/" style={{ color: "#12663D" }}>Voltar para a página do consultório</a>
       </p>
     </div>
   );
