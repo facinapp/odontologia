@@ -1,7 +1,9 @@
 /** Configurações do consultório — horários, antecedência, lembretes e sinal. */
 import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
-import { LoadBusy, LoadError } from "./load-state";
+import { PageSkeleton, StateError } from "./page-states";
+import { ScreenHeader } from "./screen-header";
+import { FeedbackOk } from "./feedback";
 
 interface DiaHorario {
   aberto: boolean;
@@ -66,11 +68,11 @@ export function SettingsView() {
     }
   }
 
-  if (carregandoTela) return <LoadBusy>Carregando configurações...</LoadBusy>;
+  if (carregandoTela) return <PageSkeleton rows={5} label="Carregando ajustes" />;
   if (erroCarga || !settings) {
     return (
-      <LoadError
-        mensagem={erroCarga || "Não foi possível carregar as configurações."}
+      <StateError
+        message={erroCarga || "Não foi possível carregar as configurações."}
         onRetry={carregar}
       />
     );
@@ -78,8 +80,12 @@ export function SettingsView() {
 
   return (
     <div>
-      {erro && <p style={{ color: "#8B1D1D", background: "#FBE6E4", border: "1px solid #C8524B", borderRadius: 12, padding: 12 }}>{erro}</p>}
-      {ok && <p style={{ color: "#0D4F2F", background: "#E3F1EA", borderRadius: 12, padding: 12 }}>{ok}</p>}
+      <ScreenHeader
+        title="Ajustes"
+        subtitle="Nome, horários, lembretes e sinal."
+      />
+      {erro && <StateError message={erro} />}
+      <FeedbackOk message={ok} />
 
       <h3 style={{ fontSize: 18, margin: "8px 0 12px" }}>O consultório</h3>
       <label class="label" htmlFor="cfg-nome">Nome do consultório</label>

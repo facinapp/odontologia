@@ -1,9 +1,9 @@
-/** Login do dono — PIN (teclado numérico) ou conta (Google / e-mail e senha). */
-import { useState } from "preact/hooks";
-import { api, setToken } from "../api";
+/** Login do dono — marca facin, nome do consultório, conta e PIN. */
+import { useEffect, useState } from "preact/hooks";
+import { api, getTenant, setToken } from "../api";
 
 export function LoginView(props: { onLogin: (tenant: string) => void }) {
-  const [modo, setModo] = useState<"pin" | "conta">("pin");
+  const [modo, setModo] = useState<"pin" | "conta">("conta");
   const [pin, setPin] = useState("");
   const [email, setEmail] = useState("");
   const [senha, setSenha] = useState("");
@@ -13,6 +13,17 @@ export function LoginView(props: { onLogin: (tenant: string) => void }) {
   const [erroConta, setErroConta] = useState("");
   const [carregando, setCarregando] = useState(false);
   const [criarPin, setCriarPin] = useState(false);
+  const [nomeNegocio, setNomeNegocio] = useState("");
+  const [recuperacaoAberta, setRecuperacaoAberta] = useState(false);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const tenantHint = params.get("tenant") || getTenant() || "";
+    const qs = tenantHint ? `?tenant=${encodeURIComponent(tenantHint)}` : "";
+    api<{ nome?: string }>("GET", `/api/public/loja${qs}`)
+      .then((loja) => setNomeNegocio(loja.nome || ""))
+      .catch(() => setNomeNegocio(""));
+  }, []);
 
   async function entrarPin() {
     setErroPin("");
@@ -56,27 +67,31 @@ export function LoginView(props: { onLogin: (tenant: string) => void }) {
   }
 
   return (
-    <div style={{ maxWidth: 480, margin: "0 auto", padding: "20px" }}>
-      <p style={{ fontWeight: 700, fontSize: 28, color: "#12663D", margin: "24px 0 4px" }}>facin</p>
-      <h1 style={{ fontSize: 28, margin: "0 0 4px" }}>Painel do dono</h1>
-      <p style={{ color: "#57534C", margin: "0 0 20px" }}>
-        Entre com o PIN do consultório ou com a sua conta.
+    <div class="login-shell">
+      <p class="login-brand-mark">facin</p>
+      {nomeNegocio ? (
+        <p class="login-shop-name">{nomeNegocio}</p>
+      ) : (
+        <p class="login-shop-name">Painel do consultório</p>
+      )}
+      <p style={{ color: "#57534C", margin: "8px 0 0", fontSize: 15, lineHeight: 1.45 }}>
+        Entre com a conta do dono ou com o PIN do painel.
       </p>
 
-      <div style={{ display: "flex", gap: 8, marginBottom: 20 }}>
+      <div class="login-mode-tabs">
         <button
-          class="btn-secondary"
-          style={{ background: modo === "pin" ? "#E3F1EA" : undefined, borderColor: modo === "pin" ? "#12663D" : undefined }}
-          onClick={() => { setModo("pin"); setErroConta(""); }}
-        >
-          PIN
-        </button>
-        <button
-          class="btn-secondary"
-          style={{ background: modo === "conta" ? "#E3F1EA" : undefined, borderColor: modo === "conta" ? "#12663D" : undefined }}
+          type="button"
+          class={`btn-secondary${modo === "conta" ? " is-active" : ""}`}
           onClick={() => { setModo("conta"); setErroPin(""); }}
         >
           Conta
+        </button>
+        <button
+          type="button"
+          class={`btn-secondary${modo === "pin" ? " is-active" : ""}`}
+          onClick={() => { setModo("pin"); setErroConta(""); }}
+        >
+          PIN
         </button>
       </div>
 
@@ -102,22 +117,23 @@ export function LoginView(props: { onLogin: (tenant: string) => void }) {
               if (e.key === "Enter") entrarPin();
             }}
           />
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8, marginTop: 12 }}>
+          <div class="pin-pad">
             {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => (
               <button
                 key={n}
+                type="button"
                 class="btn-secondary"
                 onClick={() => setPin((p) => (p + String(n)).slice(0, 8))}
               >
                 {n}
               </button>
             ))}
-            <button class="btn-secondary" onClick={() => setPin("")}>Limpar</button>
-            <button class="btn-secondary" onClick={() => setPin((p) => (p + "0").slice(0, 8))}>0</button>
-            <button class="btn-secondary" onClick={() => setPin((p) => p.slice(0, -1))}>Apagar</button>
+            <button type="button" class="btn-secondary" onClick={() => setPin("")}>Limpar</button>
+            <button type="button" class="btn-secondary" onClick={() => setPin((p) => (p + "0").slice(0, 8))}>0</button>
+            <button type="button" class="btn-secondary" onClick={() => setPin((p) => p.slice(0, -1))}>Apagar</button>
           </div>
           <button class="btn-primary" style={{ marginTop: 16 }} disabled={carregando || pin.length < 4} onClick={entrarPin}>
-            {carregando ? "Entrando..." : criarPin ? "Criar PIN e entrar" : "Entrar"}
+            {carregando ? "Entrando..." : criarPin ? "Criar PIN e entrar" : "Entrar com PIN"}
           </button>
         </div>
       )}
@@ -165,18 +181,35 @@ export function LoginView(props: { onLogin: (tenant: string) => void }) {
             />
           </div>
           <button class="btn-primary" style={{ marginTop: 20 }} disabled={carregando} onClick={entrarConta}>
-            {carregando ? "Entrando..." : cadastro ? "Criar conta e entrar" : "Entrar"}
+            {carregando ? "Entrando..." : cadastro ? "Criar conta e entrar" : "Entrar com conta"}
           </button>
           <button
-            style={{ background: "none", border: "none", color: "#12663D", fontWeight: 600, marginTop: 16, cursor: "pointer", width: "100%" }}
+            type="button"
+            style={{ background: "none", border: "none", color: "#12663D", fontWeight: 600, marginTop: 16, cursor: "pointer", width: "100%", minHeight: 48 }}
             onClick={() => { setCadastro(!cadastro); setErroConta(""); }}
           >
             {cadastro ? "Já tenho conta" : "Criar conta do consultório"}
           </button>
+          <button
+            type="button"
+            style={{ background: "none", border: "none", color: "#57534C", fontWeight: 500, marginTop: 4, cursor: "pointer", width: "100%", minHeight: 48, textDecoration: "underline" }}
+            onClick={() => setRecuperacaoAberta((v) => !v)}
+          >
+            Esqueci a senha
+          </button>
+          {recuperacaoAberta && (
+            <div class="login-recovery">
+              <p style={{ margin: 0 }}>
+                Para recuperar o acesso da conta, escreva para{" "}
+                <a href="mailto:suporte@facin.app">suporte@facin.app</a>{" "}
+                com o e-mail cadastrado. Se você entra só com PIN, use a aba PIN acima.
+              </p>
+            </div>
+          )}
         </div>
       )}
 
-      <p style={{ marginTop: 24, textAlign: "center", color: "#57534C", fontSize: 14 }}>
+      <p style={{ marginTop: "auto", paddingTop: 32, textAlign: "center", color: "#57534C", fontSize: 14 }}>
         <a href="/" style={{ color: "#12663D" }}>Voltar para a página do consultório</a>
       </p>
     </div>
