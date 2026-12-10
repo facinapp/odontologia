@@ -1,6 +1,7 @@
 /** Configurações do consultório — horários, antecedência, lembretes e sinal. */
 import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
+import { LoadBusy, LoadError } from "./load-state";
 
 interface DiaHorario {
   aberto: boolean;
@@ -26,14 +27,28 @@ const DIAS = ["Domingo", "Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sáb
 
 export function SettingsView() {
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [erroCarga, setErroCarga] = useState("");
   const [erro, setErro] = useState("");
   const [ok, setOk] = useState("");
   const [carregando, setCarregando] = useState(false);
+  const [carregandoTela, setCarregandoTela] = useState(true);
+
+  async function carregar() {
+    setCarregandoTela(true);
+    setErroCarga("");
+    try {
+      const s = await api<Settings>("GET", "/api/settings");
+      setSettings(s);
+    } catch (e) {
+      setSettings(null);
+      setErroCarga((e as Error).message || "Não foi possível carregar as configurações.");
+    } finally {
+      setCarregandoTela(false);
+    }
+  }
 
   useEffect(() => {
-    api<Settings>("GET", "/api/settings")
-      .then(setSettings)
-      .catch((e) => setErro(e.message));
+    carregar();
   }, []);
 
   async function salvar() {
@@ -51,7 +66,15 @@ export function SettingsView() {
     }
   }
 
-  if (!settings) return <p style={{ color: "#57534C" }}>Carregando...</p>;
+  if (carregandoTela) return <LoadBusy>Carregando configurações...</LoadBusy>;
+  if (erroCarga || !settings) {
+    return (
+      <LoadError
+        mensagem={erroCarga || "Não foi possível carregar as configurações."}
+        onRetry={carregar}
+      />
+    );
+  }
 
   return (
     <div>

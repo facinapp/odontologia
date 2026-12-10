@@ -70,6 +70,8 @@ publicRoutes.get("/api/public/pacotes", async (c) => {
  * Horários livres de um dia, para um procedimento e um dentista.
  * `dentista_id=0` = qualquer dentista: o slot vale quando algum dentista
  * está livre no intervalo da duração do procedimento.
+ *
+ * Carrega folgas e consultas do dia em lote (sem N+1 por slot).
  */
 publicRoutes.get("/api/public/disponibilidade", async (c) => {
   await ensureSeeded();
@@ -97,6 +99,40 @@ publicRoutes.get("/api/public/disponibilidade", async (c) => {
         "SELECT id, name FROM dentistas WHERE tenant_id = ? ORDER BY name", [tenant],
       );
   if (dentistas.length === 0) return c.json({ error: "Dentista não encontrado." }, 404);
+
+  const weekday = (() => {
+    const [y, m, d] = data.split("-").map(Number);
+    return new Date(y, m - 1, d, 12).getDay();
+  })();
+  const dentistaIds = dentistas.map((d) => d.id);
+  const placeholders = dentistaIds.map(() => "?").join(", ");
+  const folgasRows = dentistaIds.length === 0 ? [] : await query<{ dentista_id: number; dia_semana: number }>(
+    `SELECT dentista_id, dia_semana FROM folgas_dentista
+     WHERE tenant_id = ? AND dentista_id IN (${placeholders})`,
+    [tenant, ...dentistaIds],
+  );
+  const folgasPorDentista = new Map<number, Set<number>>();
+  for (const row of folgasRows) {
+    const set = folgasPorDentista.get(row.dentista_id) ?? new Set<number>();
+    set.add(row.dia_semana);
+    folgasPorDentista.set(row.dentista_id, set);
+  }
+  const ocupados = dentistaIds.length === 0 ? [] : await query<{
+    dentista_id: number; start_time: string; end_time: string;
+  }>(
+    `SELECT dentista_id, start_time, end_time FROM agendamentos
+     WHERE tenant_id = ? AND scheduled_date = ?
+       AND status IN ('agendado', 'confirmado', 'concluido')
+       AND dentista_id IN (${placeholders})`,
+    [tenant, data, ...dentistaIds],
+  );
+  const ocupadosPorDentista = new Map<number, Array<{ start_time: string; end_time: string }>>();
+  for (const row of ocupados) {
+    const list = ocupadosPorDentista.get(row.dentista_id) ?? [];
+    list.push({ start_time: row.start_time, end_time: row.end_time });
+    ocupadosPorDentista.set(row.dentista_id, list);
+  }
+
   const now = new Date();
   const antecedenciaMs = settings.antecedencia_minima_min * 60 * 1000;
   const inicioMin = Number(dia.inicio.slice(0, 2)) * 60 + Number(dia.inicio.slice(3, 5));
@@ -112,8 +148,10 @@ publicRoutes.get("/api/public/disponibilidade", async (c) => {
     if (slot.getTime() - now.getTime() < antecedenciaMs) continue;
     const livres: Array<{ id: number; name: string }> = [];
     for (const dent of dentistas) {
-      if (await isFolga(tenant, dent.id, data)) continue;
-      if (await dentistaOcupado(tenant, dent.id, data, hora, fimHora)) continue;
+      if (folgasPorDentista.get(dent.id)?.has(weekday)) continue;
+      const conflitos = ocupadosPorDentista.get(dent.id) ?? [];
+      const invade = conflitos.some((c) => c.start_time < fimHora && c.end_time > hora);
+      if (invade) continue;
       livres.push(dent);
     }
     if (livres.length > 0) horarios.push({ hora, dentistas: livres });

@@ -16,6 +16,7 @@ export function setToken(token: string | null, tenant?: string): void {
     if (token) localStorage.setItem(TOKEN_KEY, token);
     else localStorage.removeItem(TOKEN_KEY);
     if (tenant) localStorage.setItem(TENANT_KEY, tenant);
+    if (!token && tenant === undefined) localStorage.removeItem(TENANT_KEY);
   } catch { /* sem storage — segue sem sessão */ }
 }
 
@@ -29,8 +30,10 @@ export function getTenant(): string | null {
 
 export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
   const token = getToken();
+  const tenant = getTenant();
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (token) headers.authorization = `Bearer ${token}`;
+  if (tenant) headers["x-facin-tenant"] = tenant;
   const res = await fetch(path, {
     method,
     headers,
