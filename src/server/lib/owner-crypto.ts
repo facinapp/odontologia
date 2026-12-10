@@ -91,3 +91,17 @@ export async function verifyOwnerToken(token: string, secret: string, tenant: st
     return false;
   }
 }
+
+/** Lê o payload do JWT do dono sem verificar a assinatura. */
+export function parseOwnerTokenPayload(token: string): { tenant?: string; email?: string; exp?: number } | null {
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3) return null;
+    const data = JSON.parse(new TextDecoder().decode(base64urlDecode(parts[1]))) as {
+      tenant?: string; email?: string; exp?: number;
+    };
+    return data;
+  } catch {
+    return null;
+  }
+}
