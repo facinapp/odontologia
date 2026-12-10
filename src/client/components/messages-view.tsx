@@ -1,7 +1,9 @@
 /** Mensagens do dono — avisos manuais para pacientes, com link wa.me. */
 import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
-import { LoadBusy, LoadError } from "./load-state";
+import { EmptyState, PageSkeleton, StateError } from "./page-states";
+import { ScreenHeader } from "./screen-header";
+import { FeedbackOk } from "./feedback";
 
 interface Mensagem {
   id: number;
@@ -89,13 +91,17 @@ export function MessagesView() {
   }
 
   if (carregandoTela && mensagens.length === 0 && !erro) {
-    return <LoadBusy>Carregando mensagens...</LoadBusy>;
+    return <PageSkeleton rows={4} label="Carregando mensagens" />;
   }
 
   return (
     <div>
-      {erro && <LoadError mensagem={erro} onRetry={carregar} />}
-      {ok && <p style={{ color: "#0D4F2F", background: "#E3F1EA", borderRadius: 12, padding: 12 }}>{ok}</p>}
+      <ScreenHeader
+        title="Mensagens"
+        subtitle="Avisos manuais com link do WhatsApp pronto."
+      />
+      {erro && <StateError message={erro} onRetry={carregar} />}
+      <FeedbackOk message={ok} />
 
       <h3 style={{ fontSize: 18, margin: "8px 0 12px" }}>Nova mensagem</h3>
       <p style={{ color: "#57534C", fontSize: 14, margin: "0 0 12px" }}>
@@ -131,7 +137,12 @@ export function MessagesView() {
       </button>
 
       <h3 style={{ fontSize: 18, margin: "24px 0 12px" }}>Mensagens</h3>
-      {mensagens.length === 0 && <p style={{ color: "#57534C" }}>Nenhuma mensagem ainda.</p>}
+      {mensagens.length === 0 && (
+        <EmptyState
+          title="Nenhuma mensagem ainda"
+          description="Crie um aviso acima. Nada é enviado sozinho: você abre o WhatsApp no celular."
+        />
+      )}
       {mensagens.map((m) => (
         <div key={m.id} class="card" style={{ marginBottom: 12 }}>
           <p style={{ margin: 0, fontWeight: 600 }}>{m.titulo}</p>
@@ -161,10 +172,10 @@ export function MessagesView() {
                 <span class="pill" style={{ background: "#E3F1EA", color: "#0D4F2F" }}>Enviado</span>
               ) : (
                 <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
-                  <a href={env.whatsapp_link} target="_blank" rel="noreferrer" class="btn-primary" style={{ textDecoration: "none", height: 44, flex: 1 }}>
+                  <a href={env.whatsapp_link} target="_blank" rel="noreferrer" class="btn-primary" style={{ textDecoration: "none", height: 48, flex: 1 }}>
                     Enviar no WhatsApp
                   </a>
-                  <button class="btn-secondary" style={{ height: 44, flex: 1 }} onClick={() => marcarEnviado(aberta.id, env.id)}>
+                  <button class="btn-secondary" style={{ height: 48, flex: 1 }} onClick={() => marcarEnviado(aberta.id, env.id)}>
                     Marcar enviado
                   </button>
                 </div>
