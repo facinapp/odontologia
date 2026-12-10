@@ -1,6 +1,7 @@
 /** Agenda pública em 3 passos: procedimento, horário, dados do paciente. */
 import { useEffect, useState } from "preact/hooks";
 import { api, type Procedimento, type Dentista, type Agendamento } from "../api";
+import { LoadBusy, LoadError } from "../components/load-state";
 
 function formatBRL(value: number): string {
   return (value ?? 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
@@ -40,12 +41,19 @@ interface Slot {
   dentistas: { id: number; name: string }[];
 }
 
+function tenantQs(tenantParam: string, leading = "?"): string {
+  if (!tenantParam) return "";
+  return `${leading}tenant=${encodeURIComponent(tenantParam)}`;
+}
+
 export function Agendar() {
   const params = new URLSearchParams(window.location.search);
   const tenantParam = params.get("tenant") ?? "";
-  const [passo, setPasso] = useState(1);
+  const verParam = params.get("ver") === "1";
+  const [passo, setPasso] = useState(verParam ? 0 : 1);
   const [procedimentos, setProcedimentos] = useState<Procedimento[]>([]);
   const [dentistas, setDentistas] = useState<Dentista[]>([]);
+  const [lojaNome, setLojaNome] = useState("");
   const [procedimentoId, setProcedimentoId] = useState(0);
   const [dentistaId, setDentistaId] = useState(0);
   const [data, setData] = useState("");
@@ -57,7 +65,10 @@ export function Agendar() {
   const [observacoes, setObservacoes] = useState("");
   const [termo, setTermo] = useState(false);
   const [erro, setErro] = useState("");
+  const [erroCarga, setErroCarga] = useState("");
   const [carregando, setCarregando] = useState(false);
+  const [carregandoTela, setCarregandoTela] = useState(true);
+  const [meus, setMeus] = useState<Agendamento[]>([]);
   const [sucesso, setSucesso] = useState<null | {
     identifier: string;
     credito_origem: string;
@@ -65,18 +76,34 @@ export function Agendar() {
     sinal_valor: number;
     pix_payload: string;
     booking: Agendamento | null;
+    telefone: string;
   }>(null);
 
-  const qs = tenantParam ? `?tenant=${encodeURIComponent(tenantParam)}` : "";
+  const qs = tenantQs(tenantParam);
   const tenantSuffix = tenantParam ? `&tenant=${encodeURIComponent(tenantParam)}` : "";
+  const pathQs = tenantParam ? `?tenant=${encodeURIComponent(tenantParam)}` : "";
+
+  async function carregarCatalogo() {
+    setCarregandoTela(true);
+    setErroCarga("");
+    try {
+      const [loja, procs, dents] = await Promise.all([
+        api<{ nome: string }>("GET", `/api/public/loja${qs}`),
+        api<{ procedimentos: Procedimento[] }>("GET", `/api/public/procedimentos${qs}`),
+        api<{ dentistas: Dentista[] }>("GET", `/api/public/dentistas${qs}`),
+      ]);
+      setLojaNome(loja.nome || "");
+      setProcedimentos(procs.procedimentos);
+      setDentistas(dents.dentistas);
+    } catch (e) {
+      setErroCarga((e as Error).message || "Não foi possível carregar o catálogo.");
+    } finally {
+      setCarregandoTela(false);
+    }
+  }
 
   useEffect(() => {
-    api<{ procedimentos: Procedimento[] }>("GET", `/api/public/procedimentos${qs}`)
-      .then((d) => setProcedimentos(d.procedimentos))
-      .catch((e) => setErro(e.message));
-    api<{ dentistas: Dentista[] }>("GET", `/api/public/dentistas${qs}`)
-      .then((d) => setDentistas(d.dentistas))
-      .catch(() => {});
+    carregarCatalogo();
   }, []);
 
   async function buscarHorarios(procId: number, dentId: number, dataBR: string) {
@@ -126,7 +153,7 @@ export function Agendar() {
         sinal_valor: number;
         pix_payload: string;
         booking: Agendamento | null;
-      }>("POST", "/api/public/agendamentos", {
+      }>("POST", `/api/public/agendamentos${qs}`, {
         nome,
         telefone,
         email: email.trim() || undefined,
@@ -137,7 +164,39 @@ export function Agendar() {
         observacoes,
         termo_aceito: termo,
       });
-      setSucesso(d);
+      setSucesso({ ...d, telefone });
+    } catch (e) {
+      setErro((e as Error).message);
+    } finally {
+      setCarregando(false);
+    }
+  }
+
+  async function buscarMeus() {
+    setErro("");
+    setCarregando(true);
+    try {
+      const d = await api<{ agendamentos: Agendamento[] }>(
+        "GET",
+        `/api/public/meus-agendamentos?telefone=${encodeURIComponent(telefone)}${tenantSuffix}`,
+      );
+      setMeus(d.agendamentos);
+    } catch (e) {
+      setErro((e as Error).message);
+      setMeus([]);
+    } finally {
+      setCarregando(false);
+    }
+  }
+
+  async function cancelarPublico(identifier: string) {
+    setErro("");
+    setCarregando(true);
+    try {
+      await api("POST", `/api/public/agendamentos/${encodeURIComponent(identifier)}/cancelar${qs}`, {
+        telefone,
+      });
+      await buscarMeus();
     } catch (e) {
       setErro((e as Error).message);
     } finally {
@@ -148,6 +207,7 @@ export function Agendar() {
   const procedimento = procedimentos.find((p) => p.id === procedimentoId);
   const dentista = dentistas.find((d) => d.id === dentistaId);
   const slotAtual = slots.find((s) => s.hora === hora);
+  const homeHref = tenantParam ? `/p/${encodeURIComponent(tenantParam)}` : "/";
 
   if (sucesso) {
     return (
@@ -168,7 +228,7 @@ export function Agendar() {
           )}
           <p style={{ margin: "8px 0 0", color: "#4A4640" }}>
             {sucesso.credito_origem === "pacote" && "Pago com crédito do seu pacote de sessões."}
-            {sucesso.credito_origem === "avulso" && `Total: ${formatBRL(sucesso.total)} — pague no consultório.`}
+            {sucesso.credito_origem === "avulso" && `Total: ${formatBRL(sucesso.total)}. Pague no consultório.`}
             {sucesso.credito_origem !== "pacote" && sucesso.credito_origem !== "avulso" && sucesso.credito_origem && (
               <>Origem: {sucesso.credito_origem}</>
             )}
@@ -192,12 +252,54 @@ export function Agendar() {
             </button>
           </div>
         )}
-        <a href="/agendar" class="btn-primary" style={{ textDecoration: "none", marginTop: 20 }}>
+        <button
+          class="btn-secondary"
+          style={{ marginTop: 16 }}
+          onClick={async () => {
+            const tel = sucesso.telefone;
+            setTelefone(tel);
+            setSucesso(null);
+            setPasso(0);
+            setCarregando(true);
+            setErro("");
+            try {
+              const d = await api<{ agendamentos: Agendamento[] }>(
+                "GET",
+                `/api/public/meus-agendamentos?telefone=${encodeURIComponent(tel)}${tenantSuffix}`,
+              );
+              setMeus(d.agendamentos);
+            } catch (e) {
+              setErro((e as Error).message);
+              setMeus([]);
+            } finally {
+              setCarregando(false);
+            }
+          }}
+        >
+          Ver ou cancelar esta consulta
+        </button>
+        <a href={`/agendar${pathQs}`} class="btn-primary" style={{ textDecoration: "none", marginTop: 12 }}>
           Agendar outra consulta
         </a>
         <p style={{ marginTop: 16, textAlign: "center" }}>
-          <a href="/" style={{ color: "#12663D" }}>Voltar para a página do consultório</a>
+          <a href={homeHref} style={{ color: "#12663D" }}>Voltar para a página do consultório</a>
         </p>
+      </div>
+    );
+  }
+
+  if (carregandoTela) {
+    return (
+      <div style={{ maxWidth: 480, margin: "0 auto", padding: "20px" }}>
+        <LoadBusy>Carregando agenda...</LoadBusy>
+      </div>
+    );
+  }
+
+  if (erroCarga) {
+    return (
+      <div style={{ maxWidth: 480, margin: "0 auto", padding: "20px" }}>
+        <LoadError mensagem={erroCarga} onRetry={carregarCatalogo} />
       </div>
     );
   }
@@ -205,11 +307,15 @@ export function Agendar() {
   return (
     <div style={{ maxWidth: 480, margin: "0 auto", padding: "20px" }}>
       <p style={{ fontWeight: 700, fontSize: 28, color: "#12663D", margin: "24px 0 4px" }}>facin</p>
-      <h1 style={{ fontSize: 28, margin: "0 0 4px" }}>Agende sua consulta</h1>
+      <h1 style={{ fontSize: 28, margin: "0 0 4px" }}>
+        {passo === 0 ? "Suas consultas" : "Agende sua consulta"}
+      </h1>
       <p style={{ color: "#57534C", margin: "0 0 20px" }}>
-        {passo === 1 && "1 Procedimento"}
-        {passo === 2 && "2 Horário"}
-        {passo === 3 && "3 Seus dados"}
+        {lojaNome ? `${lojaNome}. ` : ""}
+        {passo === 0 && "Informe o telefone para ver e cancelar."}
+        {passo === 1 && "1. Procedimento"}
+        {passo === 2 && "2. Horário"}
+        {passo === 3 && "3. Seus dados"}
       </p>
 
       {erro && (
@@ -218,9 +324,59 @@ export function Agendar() {
         </p>
       )}
 
+      {passo === 0 && (
+        <div>
+          <label class="label" htmlFor="tel-meus">Telefone com DDD</label>
+          <input
+            id="tel-meus"
+            class="field"
+            inputMode="tel"
+            placeholder="(00) 00000-0000"
+            value={telefone}
+            onInput={(e) => setTelefone(formatPhone((e.target as HTMLInputElement).value))}
+          />
+          <button class="btn-primary" style={{ marginTop: 16 }} disabled={carregando || !telefone} onClick={buscarMeus}>
+            {carregando ? "Buscando..." : "Ver consultas"}
+          </button>
+          {meus.length === 0 && !carregando && (
+            <p style={{ color: "#57534C", marginTop: 16 }}>Nenhuma consulta encontrada para este telefone.</p>
+          )}
+          {meus.map((b) => (
+            <div key={b.id} class="card" style={{ marginTop: 12 }}>
+              <p style={{ margin: 0, fontWeight: 600 }}>{b.procedimento_name}</p>
+              <p style={{ margin: "6px 0 0", color: "#4A4640", fontSize: 14 }}>
+                {formatISODateBR(b.scheduled_date)} às {b.start_time} · {formatBRL(b.total)}
+              </p>
+              <p style={{ margin: "4px 0 0", color: "#57534C", fontSize: 13 }}>
+                Código {b.identifier} · {b.status}
+              </p>
+              {(b.status === "agendado" || b.status === "confirmado") && (
+                <button
+                  class="btn-secondary"
+                  style={{ marginTop: 12, height: 44 }}
+                  disabled={carregando}
+                  onClick={() => cancelarPublico(b.identifier)}
+                >
+                  Cancelar consulta
+                </button>
+              )}
+            </div>
+          ))}
+          <button
+            style={{ background: "none", border: "none", color: "#12663D", fontWeight: 600, marginTop: 20, cursor: "pointer", width: "100%" }}
+            onClick={() => setPasso(1)}
+          >
+            Agendar nova consulta
+          </button>
+        </div>
+      )}
+
       {passo === 1 && (
         <div>
           <p style={{ color: "#4A4640" }}>Qual procedimento você precisa?</p>
+          {procedimentos.length === 0 && (
+            <p style={{ color: "#57534C" }}>Nenhum procedimento disponível neste consultório.</p>
+          )}
           {procedimentos.map((p) => (
             <button
               key={p.id}
@@ -240,6 +396,12 @@ export function Agendar() {
               </div>
             </button>
           ))}
+          <button
+            style={{ background: "none", border: "none", color: "#12663D", fontWeight: 600, marginTop: 8, cursor: "pointer", width: "100%" }}
+            onClick={() => setPasso(0)}
+          >
+            Ver ou cancelar consulta
+          </button>
         </div>
       )}
 
@@ -273,7 +435,7 @@ export function Agendar() {
             <option value={0}>Qualquer dentista</option>
             {dentistas.map((d) => (
               <option key={d.id} value={d.id}>
-                {d.name}{d.cro ? ` · CRO ${d.cro}` : ""} — {d.title}
+                {d.name}{d.cro ? ` · CRO ${d.cro}` : ""} · {d.title}
               </option>
             ))}
           </select>
@@ -393,7 +555,7 @@ export function Agendar() {
               id="email"
               class="field"
               inputMode="email"
-              placeholder="voce@exemplo.com"
+              placeholder="você@exemplo.com"
               value={email}
               onInput={(e) => setEmail((e.target as HTMLInputElement).value)}
             />
@@ -430,7 +592,7 @@ export function Agendar() {
       )}
 
       <p style={{ marginTop: 24, textAlign: "center", color: "#57534C", fontSize: 14 }}>
-        <a href="/" style={{ color: "#12663D" }}>Voltar para a página do consultório</a>
+        <a href={homeHref} style={{ color: "#12663D" }}>Voltar para a página do consultório</a>
       </p>
     </div>
   );

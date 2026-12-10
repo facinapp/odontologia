@@ -1,6 +1,7 @@
 /** Página pública de um consultório — /p/<slug>. Um link por clínica. */
 import { useEffect, useState } from "preact/hooks";
 import { api, type Procedimento, type Dentista } from "../api";
+import { LoadBusy, LoadError } from "../components/load-state";
 
 function formatBRL(value: number): string {
   return (value ?? 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
@@ -12,19 +13,33 @@ export function Vitrine() {
   const [procedimentos, setProcedimentos] = useState<Procedimento[]>([]);
   const [dentistas, setDentistas] = useState<Dentista[]>([]);
   const [erro, setErro] = useState("");
+  const [carregando, setCarregando] = useState(true);
 
-  useEffect(() => {
+  async function carregar() {
+    setCarregando(true);
+    setErro("");
     const qs = `?tenant=${encodeURIComponent(slug)}`;
-    api<{ nome: string }>("GET", `/api/public/loja${qs}`)
-      .then((d) => setNome(d.nome || slug))
-      .catch(() => setNome(slug));
-    api<{ procedimentos: Procedimento[] }>("GET", `/api/public/procedimentos${qs}`)
-      .then((d) => setProcedimentos(d.procedimentos))
-      .catch((e) => setErro(e.message));
-    api<{ dentistas: Dentista[] }>("GET", `/api/public/dentistas${qs}`)
-      .then((d) => setDentistas(d.dentistas))
-      .catch(() => {});
-  }, [slug]);
+    try {
+      const [loja, procs, dents] = await Promise.all([
+        api<{ nome: string }>("GET", `/api/public/loja${qs}`),
+        api<{ procedimentos: Procedimento[] }>("GET", `/api/public/procedimentos${qs}`),
+        api<{ dentistas: Dentista[] }>("GET", `/api/public/dentistas${qs}`),
+      ]);
+      setNome(loja.nome || slug);
+      setProcedimentos(procs.procedimentos);
+      setDentistas(dents.dentistas);
+    } catch (e) {
+      setErro((e as Error).message || "Não foi possível carregar este consultório.");
+      setNome(slug);
+    } finally {
+      setCarregando(false);
+    }
+  }
+
+  useEffect(() => { carregar(); }, [slug]);
+
+  const agendarHref = `/agendar?tenant=${encodeURIComponent(slug)}`;
+  const verHref = `/agendar?tenant=${encodeURIComponent(slug)}&ver=1`;
 
   return (
     <div style={{ maxWidth: 480, margin: "0 auto", padding: "20px" }}>
@@ -41,14 +56,20 @@ export function Vitrine() {
         </p>
       </header>
 
-      <a href={`/agendar?tenant=${encodeURIComponent(slug)}`} class="btn-primary" style={{ textDecoration: "none", margin: "20px 0" }}>
+      <a href={agendarHref} class="btn-primary" style={{ textDecoration: "none", margin: "20px 0" }}>
         Agendar consulta
       </a>
+      <a href={verHref} class="btn-secondary" style={{ textDecoration: "none", marginBottom: 12 }}>
+        Ver ou cancelar consulta
+      </a>
 
-      {erro && <p style={{ color: "#8B1D1D" }}>{erro}</p>}
+      {carregando && <LoadBusy>Carregando...</LoadBusy>}
+      {erro && !carregando && <LoadError mensagem={erro} onRetry={carregar} />}
 
       <h2 style={{ fontSize: 20, margin: "28px 0 12px" }}>Procedimentos</h2>
-      {procedimentos.length === 0 && <p style={{ color: "#57534C" }}>Nenhum procedimento cadastrado ainda.</p>}
+      {!carregando && !erro && procedimentos.length === 0 && (
+        <p style={{ color: "#57534C" }}>Nenhum procedimento cadastrado ainda.</p>
+      )}
       {procedimentos.map((proc) => (
         <div key={proc.id} class="card" style={{ marginBottom: 12 }}>
           <div style={{ display: "flex", justifyContent: "space-between", gap: 12 }}>

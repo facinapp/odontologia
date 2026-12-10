@@ -15,7 +15,7 @@ database_id = "062ceba7-bb77-4649-913e-be86f7221dcf"
 [vars]
 FACIN_TENANT_ID = "default"
 FACIN_SHOP_NAME = "Odontologia Piloto"
-# Cloudflare Access (Zero Trust) — aplicação da odontologia AINDA NÃO EXISTE.
+# Cloudflare Access (Zero Trust) — aplicação da odontologia ativa.
 # Será criada depois do deploy do staging (time facin, destinos
 # /api/owner/* + /painel*, Google + One-time PIN). Até lá, o placeholder
 # abaixo conta como "Access não configurado" (ver lib/access.ts e

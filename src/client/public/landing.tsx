@@ -1,6 +1,7 @@
 /** Landing do consultório — vitrine pública + entrada do agendamento. */
 import { useEffect, useState } from "preact/hooks";
 import { api, type Procedimento, type Dentista } from "../api";
+import { LoadBusy, LoadError } from "../components/load-state";
 
 function formatBRL(value: number): string {
   return (value ?? 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
@@ -11,18 +12,28 @@ export function Landing() {
   const [procedimentos, setProcedimentos] = useState<Procedimento[]>([]);
   const [dentistas, setDentistas] = useState<Dentista[]>([]);
   const [erro, setErro] = useState("");
+  const [carregando, setCarregando] = useState(true);
 
-  useEffect(() => {
-    api<{ nome: string }>("GET", "/api/public/loja")
-      .then((d) => setNome(d.nome || ""))
-      .catch(() => {});
-    api<{ procedimentos: Procedimento[] }>("GET", "/api/public/procedimentos")
-      .then((d) => setProcedimentos(d.procedimentos))
-      .catch((e) => setErro(e.message));
-    api<{ dentistas: Dentista[] }>("GET", "/api/public/dentistas")
-      .then((d) => setDentistas(d.dentistas))
-      .catch(() => {});
-  }, []);
+  async function carregar() {
+    setCarregando(true);
+    setErro("");
+    try {
+      const [loja, procs, dents] = await Promise.all([
+        api<{ nome: string }>("GET", "/api/public/loja"),
+        api<{ procedimentos: Procedimento[] }>("GET", "/api/public/procedimentos"),
+        api<{ dentistas: Dentista[] }>("GET", "/api/public/dentistas"),
+      ]);
+      setNome(loja.nome || "");
+      setProcedimentos(procs.procedimentos);
+      setDentistas(dents.dentistas);
+    } catch (e) {
+      setErro((e as Error).message || "Não foi possível carregar a página.");
+    } finally {
+      setCarregando(false);
+    }
+  }
+
+  useEffect(() => { carregar(); }, []);
 
   return (
     <div style={{ maxWidth: 480, margin: "0 auto", padding: "20px" }}>
@@ -39,11 +50,17 @@ export function Landing() {
       <a href="/agendar" class="btn-primary" style={{ textDecoration: "none", margin: "20px 0" }}>
         Agendar consulta
       </a>
+      <a href="/agendar?ver=1" class="btn-secondary" style={{ textDecoration: "none", marginBottom: 12 }}>
+        Ver ou cancelar consulta
+      </a>
 
-      {erro && <p style={{ color: "#8B1D1D" }}>{erro}</p>}
+      {carregando && <LoadBusy>Carregando...</LoadBusy>}
+      {erro && !carregando && <LoadError mensagem={erro} onRetry={carregar} />}
 
       <h2 style={{ fontSize: 20, margin: "28px 0 12px" }}>Procedimentos</h2>
-      {procedimentos.length === 0 && <p style={{ color: "#57534C" }}>Nenhum procedimento cadastrado ainda.</p>}
+      {!carregando && !erro && procedimentos.length === 0 && (
+        <p style={{ color: "#57534C" }}>Nenhum procedimento cadastrado ainda.</p>
+      )}
       {procedimentos.map((proc) => (
         <div key={proc.id} class="card" style={{ marginBottom: 12 }}>
           <div style={{ display: "flex", justifyContent: "space-between", gap: 12 }}>
@@ -64,7 +81,9 @@ export function Landing() {
       ))}
 
       <h2 style={{ fontSize: 20, margin: "28px 0 12px" }}>Dentistas</h2>
-      {dentistas.length === 0 && <p style={{ color: "#57534C" }}>Equipe em cadastro.</p>}
+      {!carregando && !erro && dentistas.length === 0 && (
+        <p style={{ color: "#57534C" }}>Equipe em cadastro.</p>
+      )}
       {dentistas.map((dent) => (
         <div key={dent.id} class="card" style={{ marginBottom: 12 }}>
           <p style={{ margin: 0, fontWeight: 600 }}>{dent.name}</p>

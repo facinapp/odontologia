@@ -1,6 +1,7 @@
 /** Mensagens do dono — avisos manuais para pacientes, com link wa.me. */
 import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
+import { LoadBusy, LoadError } from "./load-state";
 
 interface Mensagem {
   id: number;
@@ -29,14 +30,20 @@ export function MessagesView() {
   const [pacienteId, setPacienteId] = useState(0);
   const [aberta, setAberta] = useState<null | { id: number; titulo: string; envios: Envio[] }>(null);
   const [erro, setErro] = useState("");
+  const [ok, setOk] = useState("");
   const [carregando, setCarregando] = useState(false);
+  const [carregandoTela, setCarregandoTela] = useState(true);
 
   async function carregar() {
+    setCarregandoTela(true);
+    setErro("");
     try {
       const d = await api<{ mensagens: Mensagem[] }>("GET", "/api/mensagens");
       setMensagens(d.mensagens);
     } catch (e) {
       setErro((e as Error).message);
+    } finally {
+      setCarregandoTela(false);
     }
   }
 
@@ -44,6 +51,7 @@ export function MessagesView() {
 
   async function criar() {
     setErro("");
+    setOk("");
     setCarregando(true);
     try {
       const body: { titulo: string; mensagem: string; paciente_id?: number } = { titulo, mensagem: texto };
@@ -52,6 +60,7 @@ export function MessagesView() {
       setTitulo("");
       setTexto("");
       setPacienteId(0);
+      setOk("Mensagem criada.");
       await carregar();
     } catch (e) {
       setErro((e as Error).message);
@@ -79,9 +88,14 @@ export function MessagesView() {
     }
   }
 
+  if (carregandoTela && mensagens.length === 0 && !erro) {
+    return <LoadBusy>Carregando mensagens...</LoadBusy>;
+  }
+
   return (
     <div>
-      {erro && <p style={{ color: "#8B1D1D", background: "#FBE6E4", border: "1px solid #C8524B", borderRadius: 12, padding: 12 }}>{erro}</p>}
+      {erro && <LoadError mensagem={erro} onRetry={carregar} />}
+      {ok && <p style={{ color: "#0D4F2F", background: "#E3F1EA", borderRadius: 12, padding: 12 }}>{ok}</p>}
 
       <h3 style={{ fontSize: 18, margin: "8px 0 12px" }}>Nova mensagem</h3>
       <p style={{ color: "#57534C", fontSize: 14, margin: "0 0 12px" }}>
