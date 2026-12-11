@@ -5,6 +5,8 @@ import { formatBRL, hojeISO } from "../lib/format";
 import { DateInput, parseDateInput, formatDateInput } from "./date-input";
 import { EmptyState, PageSkeleton, StateError } from "./page-states";
 import { ScreenHeader } from "./screen-header";
+import { RecursoPago } from "./recurso-pago";
+import { usePlano } from "../lib/plano";
 
 export function CaixaView() {
   const [data, setData] = useState(hojeISO());
@@ -12,7 +14,9 @@ export function CaixaView() {
     total: number; por_forma: Record<string, number>;
     recebimento_por_dentista: Array<{ dentista_id: number; dentista_name: string; total: number; comissao: number; atendimentos: number }>;
     procedimentos: number; sinais: number;
+    recursos_bloqueados?: string[];
   }>(null);
+  const { abrirPlano } = usePlano();
   const [erro, setErro] = useState("");
   const [carregando, setCarregando] = useState(true);
 
@@ -32,6 +36,7 @@ export function CaixaView() {
 
   useEffect(() => { carregar(data); }, [data]);
 
+  const porDentistaBloqueado = Boolean(caixa?.recursos_bloqueados?.includes("caixa_por_dentista"));
   const semMovimento = Boolean(
     caixa && caixa.total === 0 && Object.keys(caixa.por_forma).length === 0 && caixa.recebimento_por_dentista.length === 0,
   );
@@ -86,7 +91,14 @@ export function CaixaView() {
                 </div>
               )}
               <h2 style={{ fontSize: 18, margin: "20px 0 12px" }}>Recebimento por dentista</h2>
-              {caixa.recebimento_por_dentista.length === 0 && <p style={{ color: "#57534C" }}>Nenhum recebimento neste dia.</p>}
+              {porDentistaBloqueado && (
+                <RecursoPago
+                  titulo="Quanto cada dentista atendeu e a comissão"
+                  descricao="O total do dia e as formas de pagamento seguem aqui no grátis. O detalhe por dentista, com comissão, faz parte do plano pago."
+                  onVerPlano={abrirPlano}
+                />
+              )}
+              {!porDentistaBloqueado && caixa.recebimento_por_dentista.length === 0 && <p style={{ color: "#57534C" }}>Nenhum recebimento neste dia.</p>}
               {caixa.recebimento_por_dentista.map((c) => (
                 <div key={c.dentista_id} class="card" style={{ marginBottom: 8 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>

@@ -28,6 +28,50 @@ export function getTenant(): string | null {
   }
 }
 
+export class ApiError extends Error {
+  status: number;
+  data: unknown;
+  constructor(message: string, status: number, data: unknown) {
+    super(message);
+    this.status = status;
+    this.data = data;
+  }
+}
+
+/** 402: recurso do plano pago ou limite do mês. */
+export function isPlanoBloqueio(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 402;
+}
+
+export type EstadoPlano = "pago" | "livre" | "aviso" | "carencia" | "pausado";
+
+export interface SituacaoPlano {
+  plano: "gratis" | "pago";
+  ativado_em: string;
+  origem: string;
+  mes: string;
+  uso: number;
+  teto: number | null;
+  ilimitado: boolean;
+  aviso_em: number | null;
+  estado: EstadoPlano;
+  carencia_inicio: string | null;
+  carencia_ate: string | null;
+  pode_criar_consulta: boolean;
+  marca_facin: boolean;
+  usuarios_inclusos: number | null;
+  recursos: Record<string, boolean>;
+  recursos_pagos: Record<string, string>;
+  carencia_horas: number;
+  marca_atribuicao: string;
+  proposta: {
+    aviso: string;
+    planoPagoMensal: number;
+    planoPagoMensalNoAnual: number;
+    addOns: Array<{ id: string; nome: string; preco: number; periodo: string }>;
+  };
+}
+
 export async function api<T>(method: string, path: string, body?: unknown, opts?: { timeoutMs?: number }): Promise<T> {
   const token = getToken();
   const tenant = getTenant();
@@ -46,7 +90,7 @@ export async function api<T>(method: string, path: string, body?: unknown, opts?
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error((data as { error?: string }).error || `Erro ${res.status}`);
+      throw new ApiError((data as { error?: string }).error || `Erro ${res.status}`, res.status, data);
     }
     return data as T;
   } catch (e) {

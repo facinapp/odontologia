@@ -17,6 +17,9 @@ import { CaixaView } from "./components/caixa-view";
 import { LembretesView } from "./components/lembretes-view";
 import { MaisMenu, type AbaPainel } from "./components/mais-menu";
 import { PageSkeleton, StateError } from "./components/page-states";
+import { PlanoView } from "./components/plano-view";
+import { PlanoAviso } from "./components/plano-aviso";
+import { PlanoProvider } from "./lib/plano";
 
 const NAV_PRINCIPAL: Array<{ id: AbaPainel | "mais"; label: string }> = [
   { id: "hoje", label: "Hoje" },
@@ -86,7 +89,10 @@ export function App() {
 
   const primaria = aba === "hoje" || aba === "agenda" || aba === "pacientes";
 
+  const abrirPlano = () => { setMaisAberto(false); setAba("plano"); };
+
   return (
+    <PlanoProvider abrirPlano={abrirPlano}>
     <div class="app-shell">
       <header class="app-topbar">
         <div>
@@ -106,6 +112,8 @@ export function App() {
         </div>
       </header>
 
+      {aba !== "plano" && <PlanoAviso onAbrir={abrirPlano} />}
+
       {aba === "hoje" && <HojeView />}
       {aba === "agenda" && <AgendaView />}
       {aba === "pacientes" && <PacientesView />}
@@ -116,6 +124,7 @@ export function App() {
       {aba === "lembretes" && <LembretesView />}
       {aba === "mensagens" && <MessagesView />}
       {aba === "ajustes" && <SettingsView />}
+      {aba === "plano" && <PlanoView />}
 
       <nav class="bottom-nav" aria-label="Navegação principal">
         {NAV_PRINCIPAL.map((t) => {
@@ -149,5 +158,6 @@ export function App() {
         onSair={() => { setToken(null); setLogado(false); }}
       />
     </div>
+    </PlanoProvider>
   );
 }

@@ -93,3 +93,38 @@ test("components/ tem profundidade além do monolito antigo", () => {
   const arquivos = readdirSync(componentsDir).filter((f) => f.endsWith(".tsx"));
   assert.ok(arquivos.length >= 14, `esperava >=14 componentes, veio ${arquivos.length}`);
 });
+
+test("plano: tela, aviso e recurso pago existem e o Mais lista Plano", () => {
+  for (const arquivo of ["plano-view.tsx", "plano-aviso.tsx", "recurso-pago.tsx", "marca-facin.tsx"]) {
+    assert.ok(existsSync(join(componentsDir, arquivo)), `falta ${arquivo}`);
+  }
+  const mais = readFileSync(join(componentsDir, "mais-menu.tsx"), "utf8");
+  assert.match(mais, /nome: "Plano"/);
+  const app = readFileSync(join(here, "app.tsx"), "utf8");
+  assert.match(app, /PlanoProvider/);
+  assert.match(app, /PlanoAviso/);
+});
+
+test("plano: valores aparecem como proposta, nunca como cobrança ativa", () => {
+  const tela = readFileSync(join(componentsDir, "plano-view.tsx"), "utf8");
+  assert.match(tela, /Valores em estudo/);
+  assert.match(tela, /Nenhum pagamento é pedido por aqui/);
+  assert.ok(!/assinar agora|pagar agora|checkout/i.test(tela));
+});
+
+test("plano: páginas públicas mostram a marca só quando o servidor manda", () => {
+  for (const arquivo of ["agendar.tsx", "landing.tsx", "vitrine.tsx"]) {
+    const src = readFileSync(join(here, "public", arquivo), "utf8");
+    assert.match(src, /marca_atribuicao/, `${arquivo} não lê marca_atribuicao`);
+    assert.match(src, /<MarcaFacin texto=\{marca\}/, `${arquivo} não mostra MarcaFacin`);
+  }
+});
+
+test("plano: textos novos sem travessão nem jargão", () => {
+  const arquivos = ["plano-view.tsx", "plano-aviso.tsx", "recurso-pago.tsx", "marca-facin.tsx"];
+  for (const arquivo of arquivos) {
+    const src = readFileSync(join(componentsDir, arquivo), "utf8");
+    assert.ok(!src.includes("\u2014"), `${arquivo} tem travessão`);
+    assert.ok(!/dashboard|trial|onboarding|micro saas|plataforma|crm\b/i.test(src), `${arquivo} tem jargão`);
+  }
+});

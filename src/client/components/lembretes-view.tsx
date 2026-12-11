@@ -5,8 +5,27 @@ import { formatDateInput } from "./date-input";
 import { EmptyState, PageSkeleton, StateError } from "./page-states";
 import { ScreenHeader } from "./screen-header";
 import { FeedbackOk } from "./feedback";
+import { RecursoPago } from "./recurso-pago";
+import { usePlano } from "../lib/plano";
 
 export function LembretesView() {
+  const { plano, abrirPlano } = usePlano();
+  if (plano && !plano.recursos.fila_mensagens) {
+    return (
+      <div>
+        <ScreenHeader title="Lembretes" subtitle="Fila de WhatsApp para confirmação e retorno." />
+        <RecursoPago
+          titulo="Todas as mensagens do dia em uma lista só"
+          descricao="No grátis, as confirmações e lembretes de cada consulta ficam em Hoje, com o botão para enviar no seu WhatsApp. A fila completa, com histórico do que já foi enviado, faz parte do plano pago."
+          onVerPlano={abrirPlano}
+        />
+      </div>
+    );
+  }
+  return <FilaLembretes />;
+}
+
+function FilaLembretes() {
   const [fila, setFila] = useState<FilaItem[]>([]);
   const [filtro, setFiltro] = useState<"pendente" | "todos">("pendente");
   const [erro, setErro] = useState("");
