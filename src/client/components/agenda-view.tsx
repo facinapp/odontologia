@@ -1,12 +1,13 @@
 /** Tela Agenda — lista de consultas abertas e criação de nova consulta. */
 import { useEffect, useState } from "preact/hooks";
-import { api, type Agendamento, type Procedimento, type Dentista } from "../api";
+import { api, isPlanoBloqueio, type Agendamento, type Procedimento, type Dentista } from "../api";
+import { usePlano } from "../lib/plano";
 import { formatBRL, formatPhone } from "../lib/format";
 import { DateInput, parseDateInput, formatDateInput } from "./date-input";
 import { EmptyState, PageSkeleton, StateError } from "./page-states";
 import { ScreenHeader } from "./screen-header";
 import { StatusPill } from "./status-pill";
-import { FeedbackOk } from "./feedback";
+import { FeedbackOk, FeedbackWarn } from "./feedback";
 
 export function AgendaView() {
   const [procedimentos, setProcedimentos] = useState<Procedimento[]>([]);
@@ -16,6 +17,9 @@ export function AgendaView() {
   const [ok, setOk] = useState("");
   const [carregando, setCarregando] = useState(true);
   const [mostrarForm, setMostrarForm] = useState(false);
+  const [avisoPlano, setAvisoPlano] = useState("");
+  const { plano, recarregar: recarregarPlano, abrirPlano } = usePlano();
+  const pausado = plano ? !plano.pode_criar_consulta : false;
   const [novaConsulta, setNovaConsulta] = useState({
     nome: "", telefone: "", procedimento_id: 0, dentista_id: 0, data: "", hora: "",
   });
@@ -59,6 +63,12 @@ export function AgendaView() {
       setOk(`Consulta criada: ${res.identifier}`);
       await carregar();
     } catch (e) {
+      if (isPlanoBloqueio(e)) {
+        setAvisoPlano((e as Error).message);
+        setMostrarForm(false);
+        recarregarPlano();
+        return;
+      }
       setErro((e as Error).message);
     }
   }
@@ -85,13 +95,29 @@ export function AgendaView() {
         title="Agenda"
         subtitle="Consultas abertas e marcação rápida."
         action={
-          <button class="btn-primary" style={{ width: "auto", height: 48, padding: "0 16px" }} onClick={() => setMostrarForm((v) => !v)}>
+          <button
+            class="btn-primary"
+            style={{ width: "auto", height: 48, padding: "0 16px" }}
+            disabled={pausado && !mostrarForm}
+            aria-describedby={pausado ? "agenda-pausada" : undefined}
+            onClick={() => setMostrarForm((v) => !v)}
+          >
             {mostrarForm ? "Fechar" : "Nova"}
           </button>
         }
       />
       {erro && <StateError message={erro} onRetry={carregar} />}
       <FeedbackOk message={ok} />
+      {(pausado || avisoPlano) && (
+        <div id="agenda-pausada" class="agenda-pausada">
+          <FeedbackWarn
+            message={avisoPlano || "O limite de consultas do plano grátis deste mês acabou e a carência terminou. As consultas já marcadas seguem normais e podem ser concluídas."}
+          />
+          <button type="button" class="btn-secondary" style={{ height: 48, marginTop: 8 }} onClick={abrirPlano}>
+            Ver plano e uso do mês
+          </button>
+        </div>
+      )}
 
       {mostrarForm && (
         <div class="card" style={{ marginBottom: 16 }}>
@@ -140,10 +166,12 @@ export function AgendaView() {
       {agendamentos.length === 0 && !erro && (
         <EmptyState
           title="Nenhuma consulta aberta"
-          description="Marque uma consulta pelo formulário ou peça ao paciente para agendar na página pública."
-          action={
+          description={pausado
+            ? "Consultas novas voltam quando o mês virar ou com o plano pago."
+            : "Marque uma consulta pelo formulário ou peça ao paciente para agendar na página pública."}
+          action={pausado ? undefined : (
             <button class="btn-primary" onClick={() => setMostrarForm(true)}>Marcar consulta</button>
-          }
+          )}
         />
       )}
 

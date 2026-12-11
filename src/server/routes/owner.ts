@@ -18,6 +18,8 @@ import {
 } from "../lib/bookings.ts";
 import { carregarAgendamentoFila, gerarFilaParaAgendamento, cancelarFilaPendente } from "../lib/lembretes.ts";
 import { ensureSeeded, nextPacienteNumero } from "../seed.ts";
+import { situacaoPlano, recursoLiberado, MSG_PAUSADO_PAINEL } from "../lib/plano.ts";
+import { PLANO_CONFIG, RECURSOS_PAGOS } from "../lib/plano-config.ts";
 
 export const ownerRoutes = new Hono();
 
@@ -83,7 +85,26 @@ ownerRoutes.get("/api/owner/caixa", async (c) => {
   const tenant = tenantId(c);
   const data = c.req.query("data") ?? todayISO();
   const caixa = await caixaDoDia(tenant, data);
-  return c.json(caixa);
+  if (await recursoLiberado(tenant, "caixa_por_dentista")) {
+    return c.json({ ...caixa, recursos_bloqueados: [] });
+  }
+  return c.json({ ...caixa, recebimento_por_dentista: [], recursos_bloqueados: ["caixa_por_dentista"] });
+});
+
+ownerRoutes.get("/api/owner/plano", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const situacao = await situacaoPlano(tenant);
+  return c.json({
+    ...situacao,
+    recursos_pagos: RECURSOS_PAGOS,
+    proposta: {
+      aviso: "Valores em estudo. Nada é cobrado agora: a ativação do plano pago é feita pelo suporte do facin.app.",
+      ...PLANO_CONFIG.precoProposta,
+    },
+    carencia_horas: PLANO_CONFIG.carenciaHoras,
+    marca_atribuicao: PLANO_CONFIG.marcaAtribuicao,
+  });
 });
 
 /* ---------- Agendamentos ---------- */
@@ -135,6 +156,10 @@ ownerRoutes.post("/api/owner/agendamentos", async (c) => {
   if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
   await ensureSeeded();
   const tenant = tenantId(c);
+  const plano = await situacaoPlano(tenant);
+  if (!plano.pode_criar_consulta) {
+    return c.json({ error: MSG_PAUSADO_PAINEL, codigo: "limite_mes", plano }, 402);
+  }
   const body = await c.req.json().catch(() => null) as {
     nome?: string; telefone?: string; email?: string; procedimento_id?: number;
     dentista_id?: number; data?: string; hora?: string; observacoes?: string;

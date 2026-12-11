@@ -432,3 +432,197 @@ body {
 @media (max-width: 480px) {
   .app-shell, .login-shell { overflow-x: hidden; }
 }
+
+/* Plano facin: marca no grátis, aviso de uso, medidor e recurso pago. */
+.marca-facin {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 0 16px;
+  border-radius: 999px;
+  background: var(--color-tint);
+  color: var(--color-success-text);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.marca-facin:hover { background: #D3E8DC; }
+.marca-facin-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--color-brand);
+}
+
+.plano-aviso {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  min-height: 48px;
+  margin: 0 0 16px;
+  padding: 12px 14px;
+  text-align: left;
+  font: inherit;
+  border-radius: 12px;
+  border: 1px solid var(--color-warn-border);
+  background: var(--color-warn-bg);
+  color: var(--color-warn-text);
+  cursor: pointer;
+}
+.plano-aviso-pausado {
+  border-color: var(--color-error-border);
+  background: var(--color-error-bg);
+  color: var(--color-error-text);
+}
+.plano-aviso-titulo { font-weight: 700; font-size: 15px; }
+.plano-aviso-texto { font-size: 13px; line-height: 1.4; }
+.plano-aviso-link { font-size: 13px; font-weight: 700; text-decoration: underline; margin-top: 4px; }
+
+.plano-hero {
+  background: var(--color-elevated);
+  border: 1px solid var(--color-border-hairline);
+  border-radius: 16px;
+  padding: 20px 16px;
+  margin-bottom: 12px;
+}
+.plano-hero-pago { border-color: var(--color-brand); background: var(--color-tint); }
+.plano-hero-topo { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.plano-selo {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: var(--color-dark);
+  color: var(--color-canvas);
+  font-size: 12px;
+  font-weight: 700;
+}
+.plano-hero-pago .plano-selo { background: var(--color-brand); }
+.plano-estado { font-size: 13px; font-weight: 600; color: var(--color-text-muted); }
+.plano-hero-aviso .plano-estado,
+.plano-hero-carencia .plano-estado { color: var(--color-warn-text); }
+.plano-hero-pausado .plano-estado { color: var(--color-error-text); }
+.plano-numero { margin: 16px 0 0; font-size: 44px; font-weight: 700; line-height: 1; }
+.plano-numero-teto { font-size: 22px; color: var(--color-text-muted); font-weight: 600; }
+.plano-legenda { margin: 6px 0 0; color: var(--color-text-secondary); font-size: 14px; }
+.plano-barra {
+  position: relative;
+  height: 12px;
+  margin-top: 16px;
+  border-radius: 999px;
+  background: var(--color-subtle);
+  overflow: hidden;
+}
+.plano-barra-uso {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--color-brand);
+  transition: width 400ms ease;
+}
+.plano-hero-aviso .plano-barra-uso,
+.plano-hero-carencia .plano-barra-uso { background: var(--color-warn-border); }
+.plano-hero-pausado .plano-barra-uso { background: var(--color-error-border); }
+.plano-barra-marca {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--color-elevated);
+}
+.plano-barra-rotulo { margin: 8px 0 0; font-size: 13px; color: var(--color-text-muted); }
+.plano-estado-texto { margin: 12px 0 0; font-size: 14px; color: var(--color-text-secondary); line-height: 1.45; }
+.plano-carencia {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--color-warn-bg);
+  color: var(--color-warn-text);
+  font-size: 14px;
+}
+.plano-ativado { margin: 8px 0 0; font-size: 13px; color: var(--color-text-muted); }
+
+.plano-regra { margin-bottom: 12px; }
+.plano-regra-titulo { margin: 0 0 6px; font-weight: 700; }
+.plano-regra-texto { margin: 0; font-size: 14px; color: var(--color-text-secondary); line-height: 1.45; }
+
+.plano-colunas { display: grid; gap: 12px; margin-bottom: 12px; }
+@media (min-width: 640px) { .plano-colunas { grid-template-columns: 1fr 1fr; } }
+.plano-coluna {
+  background: var(--color-elevated);
+  border: 1px solid var(--color-border-hairline);
+  border-radius: 12px;
+  padding: 16px;
+}
+.plano-coluna-pago { border-color: var(--color-brand); }
+.plano-coluna-titulo { margin: 0; font-weight: 700; font-size: 17px; }
+.plano-coluna-sub { margin: 4px 0 12px; font-size: 13px; color: var(--color-text-muted); line-height: 1.4; }
+.plano-lista { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.plano-lista li {
+  position: relative;
+  padding-left: 22px;
+  font-size: 14px;
+  color: var(--color-text-secondary);
+  line-height: 1.4;
+}
+.plano-lista li::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 6px;
+  width: 10px;
+  height: 6px;
+  border-left: 2px solid var(--color-brand);
+  border-bottom: 2px solid var(--color-brand);
+  transform: rotate(-45deg);
+}
+
+.plano-proposta {
+  border: 1px dashed var(--color-border-strong);
+  border-radius: 12px;
+  padding: 16px;
+  margin-bottom: 24px;
+}
+.plano-proposta-selo {
+  display: inline-block;
+  margin: 0;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--color-subtle);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-text-secondary);
+}
+.plano-proposta-aviso { margin: 8px 0 12px; font-size: 14px; color: var(--color-text-secondary); line-height: 1.45; }
+.plano-proposta-linha {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 40px;
+  align-items: center;
+  border-top: 1px solid var(--color-border-hairline);
+  font-size: 14px;
+}
+.plano-proposta-rodape { margin: 10px 0 0; font-size: 13px; color: var(--color-text-muted); text-align: center; }
+
+.recurso-pago {
+  border: 1px dashed var(--color-brand);
+  background: var(--color-elevated);
+  border-radius: 12px;
+  padding: 16px;
+  margin-bottom: 12px;
+}
+.recurso-pago-selo {
+  display: inline-block;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--color-tint);
+  color: var(--color-success-text);
+  font-size: 12px;
+  font-weight: 700;
+}
+.recurso-pago-titulo { margin: 10px 0 4px; font-weight: 700; }
+.recurso-pago-desc { margin: 0; font-size: 14px; color: var(--color-text-secondary); line-height: 1.45; }
+
+.agenda-pausada { margin-bottom: 16px; }

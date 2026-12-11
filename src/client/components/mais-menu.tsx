@@ -9,7 +9,8 @@ export type AbaPainel =
   | "pacotes"
   | "lembretes"
   | "mensagens"
-  | "ajustes";
+  | "ajustes"
+  | "plano";
 
 const MODULOS: Array<{ id: AbaPainel; nome: string; desc: string }> = [
   { id: "hoje", nome: "Hoje", desc: "Dia e confirmações" },
@@ -22,6 +23,7 @@ const MODULOS: Array<{ id: AbaPainel; nome: string; desc: string }> = [
   { id: "lembretes", nome: "Lembretes", desc: "Fila do WhatsApp" },
   { id: "mensagens", nome: "Mensagens", desc: "Avisos manuais" },
   { id: "ajustes", nome: "Ajustes", desc: "Horários e sinal" },
+  { id: "plano", nome: "Plano", desc: "Uso do mês" },
 ];
 
 export function MaisMenu(props: {

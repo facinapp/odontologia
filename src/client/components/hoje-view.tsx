@@ -1,6 +1,8 @@
 /** Tela Hoje — resumo do dia, próximas consultas, confirmações e retornos. */
 import { useEffect, useState } from "preact/hooks";
-import { api, type Agendamento, type FilaItem } from "../api";
+import { api, isPlanoBloqueio, type Agendamento, type FilaItem } from "../api";
+import { usePlano } from "../lib/plano";
+import { RecursoPago } from "./recurso-pago";
 import { formatBRL, hojeISO } from "../lib/format";
 import { DateInput, parseDateInput, formatDateInput } from "./date-input";
 import { EmptyState, PageSkeleton, StateError } from "./page-states";
@@ -8,6 +10,8 @@ import { ScreenHeader } from "./screen-header";
 import { StatusPill } from "./status-pill";
 
 export function HojeView() {
+  const { recarregar: recarregarPlano, abrirPlano } = usePlano();
+  const [retornoBloqueado, setRetornoBloqueado] = useState(false);
   const [data, setData] = useState(hojeISO());
   const [resumo, setResumo] = useState<null | {
     total: number; por_status: Record<string, number>; receita: number; proximos: Agendamento[];
@@ -34,8 +38,15 @@ export function HojeView() {
       setResumo(r);
       const f = await api<{ fila: FilaItem[] }>("GET", "/api/lembretes");
       setFila(f.fila);
-      const ret = await api<{ lista: typeof retorno }>("GET", "/api/retencao/retorno");
-      setRetorno(ret.lista);
+      try {
+        const ret = await api<{ lista: typeof retorno }>("GET", "/api/retencao/retorno");
+        setRetorno(ret.lista);
+        setRetornoBloqueado(false);
+      } catch (e) {
+        if (!isPlanoBloqueio(e)) throw e;
+        setRetorno([]);
+        setRetornoBloqueado(true);
+      }
     } catch (e) {
       setErro((e as Error).message);
       setResumo(null);
@@ -61,6 +72,7 @@ export function HojeView() {
         if (rd && rd > 0) body.retorno_dias = rd;
       }
       await api("PATCH", `/api/owner/agendamentos/${id}/status`, body);
+      if (status === "concluido") recarregarPlano();
       await carregar(data);
     } catch (e) {
       setErro((e as Error).message);
@@ -250,7 +262,13 @@ export function HojeView() {
           ))}
 
           <h2 style={{ fontSize: 18, margin: "24px 0 12px" }}>Hora de voltar</h2>
-          {retorno.length === 0 ? (
+          {retornoBloqueado ? (
+            <RecursoPago
+              titulo="Pacientes que passaram do prazo de retorno"
+              descricao="No plano pago, quem passou do prazo aparece aqui com a mensagem pronta para o seu WhatsApp. Os retornos que você marca ao concluir seguem salvos na ficha do paciente."
+              onVerPlano={abrirPlano}
+            />
+          ) : retorno.length === 0 ? (
             <EmptyState title="Nenhum paciente para retorno agora" description="Quem passou do prazo de retorno aparece aqui com o texto pronto." />
           ) : retorno.map((r) => (
             <div key={r.paciente_id} class="card" style={{ marginBottom: 12 }}>

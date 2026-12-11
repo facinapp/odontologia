@@ -17,6 +17,7 @@ import { dentistaOcupado, getBooking, calcularComissao } from "./bookings.ts";
 import { calcularSinal } from "./retencao.ts";
 import { buildPixPayload } from "./pix.ts";
 import { nextPacienteNumero } from "../seed.ts";
+import { registrarConsultaConcluida } from "./plano.ts";
 
 export interface CreateBookingInput {
   tenant: string;
@@ -272,6 +273,7 @@ export async function concluirConsulta(
     "UPDATE agendamentos SET status = 'concluido', forma_pagamento = ?, comissao_valor = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
     [forma, comissao, bookingId, tenant],
   );
+  await registrarConsultaConcluida(tenant, bookingId);
 
   let retornoData = (opts.retornoData ?? "").trim();
   if (!retornoData && Number.isInteger(opts.retornoDias) && (opts.retornoDias ?? 0) > 0) {

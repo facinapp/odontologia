@@ -3,6 +3,7 @@ import { useEffect, useState } from "preact/hooks";
 import { api, type Procedimento, type Dentista } from "../api";
 import { formatBRL, DIAS_CURTOS } from "../lib/format";
 import { EmptyState, PageSkeleton, StateError } from "../components/page-states";
+import { MarcaFacin } from "../components/marca-facin";
 
 type HorarioDia = { aberto: boolean; inicio: string; fim: string };
 
@@ -23,6 +24,7 @@ export function Landing() {
   const [nome, setNome] = useState("");
   const [endereco, setEndereco] = useState("");
   const [whatsapp, setWhatsapp] = useState("");
+  const [marca, setMarca] = useState("");
   const [horariosTexto, setHorariosTexto] = useState("");
   const [procedimentos, setProcedimentos] = useState<Procedimento[]>([]);
   const [dentistas, setDentistas] = useState<Dentista[]>([]);
@@ -39,6 +41,7 @@ export function Landing() {
           endereco?: string;
           whatsapp?: string;
           horarios?: Record<string, HorarioDia>;
+          marca_atribuicao?: string;
         }>("GET", "/api/public/loja"),
         api<{ procedimentos: Procedimento[] }>("GET", "/api/public/procedimentos"),
         api<{ dentistas: Dentista[] }>("GET", "/api/public/dentistas"),
@@ -46,6 +49,7 @@ export function Landing() {
       setNome(loja.nome || "");
       setEndereco(loja.endereco || "");
       setWhatsapp(loja.whatsapp || "");
+      setMarca(loja.marca_atribuicao ?? "");
       setHorariosTexto(resumoHorarios(loja.horarios));
       setProcedimentos(procs.procedimentos);
       setDentistas(dents.dentistas);
@@ -70,7 +74,7 @@ export function Landing() {
         />
         <div class="landing-hero-scrim" />
         <div class="landing-hero-copy">
-          <p class="brand">facin</p>
+          {marca && <p class="brand">facin</p>}
           <h1>{nome || "Seu consultório"}</h1>
         </div>
       </section>
@@ -141,9 +145,7 @@ export function Landing() {
       </div>
 
       <footer style={{ marginTop: 32, paddingTop: 16, borderTop: "1px solid #D4CEC2", color: "#57534C", fontSize: 14 }}>
-        <p style={{ margin: 0 }}>
-          Agendamento online para o consultório, feito com facin.
-        </p>
+        <MarcaFacin texto={marca} />
         <p style={{ margin: "8px 0 0" }}>
           <a href="/privacidade" style={{ color: "#12663D" }}>Política de Privacidade</a>
           {" · "}
