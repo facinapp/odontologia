@@ -7,11 +7,19 @@ function isoOf(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-/** Próximo dia útil (seg–sáb) a partir de amanhã. */
+/**
+ * Próximo dia de expediente cheio (seg a sex) a partir de amanhã, com
+ * +15 dias também em dia aberto: sábado fecha às 12:00 e domingo não abre.
+ */
 function nextWorkday(): string {
   const d = new Date();
-  do { d.setDate(d.getDate() + 1); } while (d.getDay() === 0);
-  return isoOf(d);
+  for (;;) {
+    d.setDate(d.getDate() + 1);
+    const dia = d.getDay();
+    const retorno = new Date(d);
+    retorno.setDate(retorno.getDate() + 15);
+    if (dia >= 1 && dia <= 5 && retorno.getDay() !== 0) return isoOf(d);
+  }
 }
 
 /** Próximo domingo. */
@@ -200,7 +208,7 @@ test("API: transições de status, prontuário e retorno marcado", async () => {
 });
 
 test("API: caixa do dia soma procedimentos concluídos por forma e dentista", async () => {
-  const { req } = setup();
+  const { req } = setup({ FACIN_SUPORTE_TOKEN: "tok-suporte" });
   const date = nextWorkday();
   const created = await req("/api/public/agendamentos", { method: "POST", body: BOOKING({ data: date }) });
   const id = created.body.booking.id as number;
@@ -210,9 +218,17 @@ test("API: caixa do dia soma procedimentos concluídos por forma e dentista", as
   await req(`/api/owner/agendamentos/${id}/status`, {
     method: "PATCH", body: JSON.stringify({ status: "concluido", forma_pagamento: "pix" }),
   });
+  const gratis = await req(`/api/owner/caixa?data=${date}`);
+  assert.equal(gratis.body.total, 50);
+  assert.equal(gratis.body.por_forma.pix, 50);
+  assert.deepEqual(gratis.body.recebimento_por_dentista, []);
+  assert.deepEqual(gratis.body.recursos_bloqueados, ["caixa_por_dentista"]);
+  const ativa = await req("/api/suporte/plano", {
+    method: "POST", body: JSON.stringify({ tenant: "default", plano: "pago" }),
+  }, { "x-facin-suporte": "tok-suporte" });
+  assert.equal(ativa.res.status, 200);
   const after = await req(`/api/owner/caixa?data=${date}`);
   assert.equal(after.body.total, 50);
-  assert.equal(after.body.por_forma.pix, 50);
   assert.equal(after.body.recebimento_por_dentista[0].comissao, 15);
   assert.equal(after.body.recebimento_por_dentista[0].dentista_name, "Marina Oliveira");
   const resumo = await req(`/api/owner/resumo?data=${date}`);

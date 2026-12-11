@@ -14,6 +14,8 @@ import { getBookingByIdentifier, dentistaOcupado, listBookingsForPaciente } from
 import { carregarAgendamentoFila, gerarFilaParaAgendamento, limparFilaPendente } from "../lib/lembretes.ts";
 import { digitsOnly, isValidPhoneBR, isValidDateBR, minutesToTime } from "../../shared/format.ts";
 import { ensureSeeded } from "../seed.ts";
+import { situacaoPlano, MSG_PAUSADO_PUBLICO } from "../lib/plano.ts";
+import { PLANO_CONFIG } from "../lib/plano-config.ts";
 
 export const publicRoutes = new Hono();
 
@@ -24,6 +26,7 @@ publicRoutes.get("/api/public/loja", async (c) => {
   const tenant = tenantId(c);
   const settings = await getSettings(tenant);
   const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || SHOP_DEFAULT;
+  const plano = await situacaoPlano(tenant);
   return c.json({
     tenant,
     nome: settings.nome || shopName,
@@ -33,6 +36,8 @@ publicRoutes.get("/api/public/loja", async (c) => {
     pix: {
       configurado: Boolean(c.env?.FACIN_PIX_CHAVE && c.env?.FACIN_PIX_NOME && c.env?.FACIN_PIX_CIDADE),
     },
+    marca_facin: plano.marca_facin,
+    marca_atribuicao: plano.marca_facin ? PLANO_CONFIG.marcaAtribuicao : "",
   });
 });
 
@@ -168,6 +173,10 @@ publicRoutes.post("/api/public/agendamentos", async (c) => {
     termo_aceito?: boolean;
   } | null;
   if (!body) return c.json({ error: "Dados inválidos." }, 400);
+  const plano = await situacaoPlano(tenant);
+  if (!plano.pode_criar_consulta) {
+    return c.json({ error: MSG_PAUSADO_PUBLICO, codigo: "agenda_cheia" }, 409);
+  }
   let dentistaId = Number(body.dentista_id ?? 0);
   const procedimentoId = Number(body.procedimento_id ?? 0);
   if (dentistaId === 0) {

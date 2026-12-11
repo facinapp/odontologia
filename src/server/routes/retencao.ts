@@ -7,6 +7,7 @@ import { tenantId } from "../lib/tenancy.ts";
 import { requireOwner } from "../lib/auth.ts";
 import { getSettings } from "../lib/settings.ts";
 import { listarRetorno } from "../lib/retencao.ts";
+import { recursoLiberado, recursoBloqueado } from "../lib/plano.ts";
 import { retornoMessage, waMeLink } from "../../shared/mensagens.ts";
 
 export const retencaoRoutes = new Hono();
@@ -22,6 +23,9 @@ function todayISO(): string {
 retencaoRoutes.get("/api/retencao/retorno", async (c) => {
   if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
   const tenant = tenantId(c);
+  if (!(await recursoLiberado(tenant, "hora_de_voltar"))) {
+    return c.json(recursoBloqueado("hora_de_voltar"), 402);
+  }
   const settings = await getSettings(tenant);
   const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || "Odontologia Piloto";
   const rows = await listarRetorno(tenant, settings.retorno_dias, todayISO());

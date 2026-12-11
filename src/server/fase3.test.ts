@@ -7,16 +7,17 @@ function isoOf(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
+/** Próximo dia de expediente cheio (seg a sex): sábado fecha às 12:00. */
 function nextWorkday(): string {
   const d = new Date();
-  do { d.setDate(d.getDate() + 1); } while (d.getDay() === 0);
+  do { d.setDate(d.getDate() + 1); } while (d.getDay() === 0 || d.getDay() === 6);
   return isoOf(d);
 }
 
-function setup() {
+function setup(envExtra: Record<string, unknown> = {}) {
   const { db } = makeTestDb();
   const app = createApp();
-  const env = { DB: db as never };
+  const env = { DB: db as never, ...envExtra };
   const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
     const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(headers ?? {}) } }, env);
     const body = await res.json().catch(() => ({}));
@@ -179,7 +180,13 @@ test("fase3: sinal fixo sem Pix configurado fica isento; com sinal, a fila é ge
 });
 
 test("fase3: opt-out de WhatsApp não gera fila; retorno lista quem sumiu", async () => {
-  const { req } = setup();
+  const { req } = setup({ FACIN_SUPORTE_TOKEN: "tok-suporte" });
+  const gratis = await req("/api/retencao/retorno");
+  assert.equal(gratis.res.status, 402);
+  assert.equal(gratis.body.recurso, "hora_de_voltar");
+  await req("/api/suporte/plano", {
+    method: "POST", body: JSON.stringify({ tenant: "default", plano: "pago" }),
+  }, { "x-facin-suporte": "tok-suporte" });
   const booked = await req("/api/public/agendamentos", {
     method: "POST",
     body: JSON.stringify({
