@@ -2,6 +2,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { api, type Procedimento, type Dentista, type Agendamento } from "../api";
 import { LoadBusy, LoadError } from "../components/load-state";
+import { MarcaFacin } from "../components/marca-facin";
 
 function formatBRL(value: number): string {
   return (value ?? 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
@@ -54,6 +55,7 @@ export function Agendar() {
   const [procedimentos, setProcedimentos] = useState<Procedimento[]>([]);
   const [dentistas, setDentistas] = useState<Dentista[]>([]);
   const [lojaNome, setLojaNome] = useState("");
+  const [marca, setMarca] = useState("");
   const [procedimentoId, setProcedimentoId] = useState(0);
   const [dentistaId, setDentistaId] = useState(0);
   const [data, setData] = useState("");
@@ -88,11 +90,12 @@ export function Agendar() {
     setErroCarga("");
     try {
       const [loja, procs, dents] = await Promise.all([
-        api<{ nome: string }>("GET", `/api/public/loja${qs}`),
+        api<{ nome: string; marca_atribuicao?: string }>("GET", `/api/public/loja${qs}`),
         api<{ procedimentos: Procedimento[] }>("GET", `/api/public/procedimentos${qs}`),
         api<{ dentistas: Dentista[] }>("GET", `/api/public/dentistas${qs}`),
       ]);
       setLojaNome(loja.nome || "");
+      setMarca(loja.marca_atribuicao ?? "");
       setProcedimentos(procs.procedimentos);
       setDentistas(dents.dentistas);
     } catch (e) {
@@ -212,7 +215,7 @@ export function Agendar() {
   if (sucesso) {
     return (
       <div style={{ maxWidth: 480, margin: "0 auto", padding: "20px" }}>
-        <p style={{ fontWeight: 700, fontSize: 28, color: "#12663D", margin: "24px 0 8px" }}>facin</p>
+        <p style={{ fontWeight: 700, fontSize: 28, color: "#12663D", margin: "24px 0 8px" }}>{marca ? "facin" : lojaNome}</p>
         <h1 style={{ fontSize: 28, margin: "0 0 8px" }}>Consulta marcada</h1>
         <p style={{ color: "#4A4640", fontSize: 17 }}>
           Seu horário está reservado. O consultório confirma por WhatsApp.
@@ -284,6 +287,7 @@ export function Agendar() {
         <p style={{ marginTop: 16, textAlign: "center" }}>
           <a href={homeHref} style={{ color: "#12663D" }}>Voltar para a página do consultório</a>
         </p>
+        <MarcaFacin texto={marca} />
       </div>
     );
   }
@@ -306,7 +310,8 @@ export function Agendar() {
 
   return (
     <div style={{ maxWidth: 480, margin: "0 auto", padding: "20px" }}>
-      <p style={{ fontWeight: 700, fontSize: 28, color: "#12663D", margin: "24px 0 4px" }}>facin</p>
+      {marca && <p style={{ fontWeight: 700, fontSize: 28, color: "#12663D", margin: "24px 0 4px" }}>facin</p>}
+      {!marca && <div style={{ height: 24 }} />}
       <h1 style={{ fontSize: 28, margin: "0 0 4px" }}>
         {passo === 0 ? "Suas consultas" : "Agende sua consulta"}
       </h1>
@@ -594,6 +599,7 @@ export function Agendar() {
       <p style={{ marginTop: 24, textAlign: "center", color: "#57534C", fontSize: 14 }}>
         <a href={homeHref} style={{ color: "#12663D" }}>Voltar para a página do consultório</a>
       </p>
+      <MarcaFacin texto={marca} />
     </div>
   );
 }
