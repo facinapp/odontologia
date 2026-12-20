@@ -4,6 +4,7 @@ import { formatBRL } from "../lib/format";
 import { usePlano, mesExtenso, tempoAte } from "../lib/plano";
 import { PageSkeleton, StateError } from "./page-states";
 import { ScreenHeader } from "./screen-header";
+import { AssinarThelinkpays, useThelinkpays } from "./assinar-thelinkpays";
 
 const GRATIS_INCLUI = [
   "Página pública com procedimentos, dentistas e agendamento em 3 passos",
@@ -25,6 +26,7 @@ const ESTADO_TEXTO: Record<string, { rotulo: string; texto: string }> = {
 };
 
 export function PlanoView() {
+  const tlp = useThelinkpays();
   const { plano, recarregar } = usePlano();
 
   if (!plano) {
@@ -131,6 +133,8 @@ export function PlanoView() {
         </div>
       </div>
 
+      <AssinarThelinkpays estado={tlp} />
+      {!tlp?.ligado && (<>
       {!pago && (
         <div class="plano-proposta">
           <p class="plano-proposta-selo">Valores em estudo</p>
@@ -161,6 +165,7 @@ export function PlanoView() {
           </p>
         </div>
       )}
+      </>)}
     </div>
   );
 }
