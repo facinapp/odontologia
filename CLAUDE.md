@@ -10,7 +10,7 @@ npm test         # node --test com SQLite em memória; 70 testes em ~2 s
 npm run build    # vite build, gera dist/
 ```
 
-Não existe lint nem typecheck: `npx tsc --noEmit` falha no código atual (205 erros, quase todos TS5097 e TS2345), então não serve de verificação. A prova de que uma mudança funciona é `npm test` e `npm run build` passando. O CI (`.github/workflows/ci.yml`) roda só `npm ci` e `npm test` em todo PR; **o build não é coberto pelo CI**, rode à mão.
+Não existe lint nem typecheck: `npx tsc --noEmit` falha no código atual (205 erros, quase todos TS5097 e TS2345), então não serve de verificação. A prova de que uma mudança funciona é `npm test` e `npm run build` passando. O CI (`.github/workflows/ci.yml`) roda `npm ci`, `npm test` e `npm run build` em todo PR.
 
 ## Mapa
 
@@ -51,7 +51,6 @@ Não há `makeClient` compartilhado. Cada arquivo de teste monta o seu `setup()`
 - Branch padrão: `main`. O README diz que cada merge nela publica pelo Workers Builds, então **trate todo merge como publicação**. O trabalho termina em PR aberto com CI verde; merge e deploy são do Tales.
 - Nunca rodar `wrangler deploy`, `wrangler d1 execute --remote` nem `wrangler secret` sem pedido explícito.
 - Mudança de schema: `schema.sql` sozinho não altera o D1 que já tem dados. Inclua a migração em `src/server/migrations/` e diga no PR qual comando o Tales precisa rodar.
-- Os workflows `ci.yml` e `guards.yml` vieram do molde e chamam actions e pacotes de terceiros (`Booyaka101/*@v1`, `npm-script-lens@latest`). Não altere workflow sem pedido.
 - Faça o que foi pedido. Não corrija, otimize nem estenda nada fora do pedido, a menos que o pedido não funcione sem isso; o que encontrar pelo caminho vai como nota no PR.
 - Antes de dizer que terminou, rode `npm test` e `npm run build` e relate o resultado real.
 
