@@ -39,21 +39,9 @@ export function App() {
   function checarSessao() {
     setChecando(true);
     setErroSessao("");
-    const token = getToken();
-    if (!token) {
-      api<{ hasPin: boolean; accessConfigured?: boolean }>("GET", "/api/owner/status")
-        .then((s) => {
-          if (!s.hasPin && !s.accessConfigured) setLogado(true);
-          setChecando(false);
-        })
-        .catch((e) => {
-          setErroSessao((e as Error).message || "Não foi possível verificar a sessão.");
-          setChecando(false);
-        });
-    } else {
-      setLogado(true);
-      setChecando(false);
-    }
+    // Sem token não há painel: não existe mais modo piloto aberto.
+    if (getToken()) setLogado(true);
+    setChecando(false);
   }
 
   useEffect(() => { checarSessao(); }, []);

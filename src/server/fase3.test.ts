@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "./index.ts";
+import { comoDono, linhaAgendamento } from "./test-helpers.ts";
 import { makeTestDb } from "./test-db.ts";
 
 function isoOf(d: Date): string {
@@ -15,15 +16,15 @@ function nextWorkday(): string {
 }
 
 function setup(envExtra: Record<string, unknown> = {}) {
-  const { db } = makeTestDb();
+  const { db, sqlite } = makeTestDb();
   const app = createApp();
   const env = { DB: db as never, ...envExtra };
   const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
-    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(headers ?? {}) } }, env);
+    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(await comoDono(sqlite, path, headers ?? {})) } }, env);
     const body = await res.json().catch(() => ({}));
     return { res, body: body as Record<string, any> };
   };
-  return { req };
+  return { req, sqlite };
 }
 
 async function loginAs(req: Awaited<ReturnType<typeof setup>>["req"], email: string, senha: string, nome: string) {
@@ -38,7 +39,7 @@ async function loginAs(req: Awaited<ReturnType<typeof setup>>["req"], email: str
 const auth = (token: string) => ({ authorization: `Bearer ${token}` });
 
 test("fase3: cadastro cria tenant com seed próprio e slug único; login por e-mail e senha", async () => {
-  const { req } = setup();
+  const { req, sqlite } = setup();
   const { token, tenant } = await loginAs(req, "dona@sorriso.com", "senha123", "Consultório Sorriso Flor");
   assert.equal(tenant, "consultorio-sorriso-flor");
   const procs = await req(`/api/public/procedimentos?tenant=${tenant}`, undefined, auth(token));
@@ -64,7 +65,7 @@ test("fase3: cadastro cria tenant com seed próprio e slug único; login por e-m
 });
 
 test("fase3: trocar o slug move o tenant sem perder os dados", async () => {
-  const { req } = setup();
+  const { req, sqlite } = setup();
   const { token, tenant } = await loginAs(req, "dona@sorriso.com", "senha123", "Consultório Sorriso Flor");
   const procsTenant = await req(`/api/public/procedimentos?tenant=${tenant}`);
   const procedimentoId = (procsTenant.body.procedimentos.find((a: any) => a.name === "Avaliação") as any).id as number;
@@ -106,7 +107,7 @@ test("fase3: trocar o slug move o tenant sem perder os dados", async () => {
 });
 
 test("fase3: pacote dá crédito — agendamento com pacote custa R$ 0 e gasta 1 crédito; cancelar devolve", async () => {
-  const { req } = setup();
+  const { req, sqlite } = setup();
   const date = nextWorkday();
   const booked = await req("/api/public/agendamentos", {
     method: "POST",
@@ -116,7 +117,7 @@ test("fase3: pacote dá crédito — agendamento com pacote custa R$ 0 e gasta 1
     }),
   });
   assert.equal(booked.res.status, 201);
-  const pacienteId = booked.body.booking.paciente_id as number;
+  const pacienteId = linhaAgendamento(sqlite, booked.body.identifier).paciente_id as number;
   const compra = await req(`/api/owner/pacientes/${pacienteId}/pacote`, {
     method: "POST",
     body: JSON.stringify({ pacote_id: 1, forma_pagamento: "pix" }),
@@ -134,7 +135,7 @@ test("fase3: pacote dá crédito — agendamento com pacote custa R$ 0 e gasta 1
   assert.equal(comPacote.body.total, 0);
   const pacotes = await req(`/api/owner/pacientes/${pacienteId}/pacotes`);
   assert.equal(pacotes.body.pacotes[0].creditos_restantes, 2);
-  const cancel = await req(`/api/owner/agendamentos/${comPacote.body.booking.id}/status`, {
+  const cancel = await req(`/api/owner/agendamentos/${linhaAgendamento(sqlite, comPacote.body.identifier).id}/status`, {
     method: "PATCH", body: JSON.stringify({ status: "cancelado" }),
   });
   assert.equal(cancel.res.status, 200);
@@ -143,7 +144,7 @@ test("fase3: pacote dá crédito — agendamento com pacote custa R$ 0 e gasta 1
 });
 
 test("fase3: sinal fixo sem Pix configurado fica isento; com sinal, a fila é gerada", async () => {
-  const { req } = setup();
+  const { req, sqlite } = setup();
   await req("/api/settings", {
     method: "PUT",
     body: JSON.stringify({ sinal_tipo: "fixo", sinal_valor: 10 }),
@@ -158,7 +159,7 @@ test("fase3: sinal fixo sem Pix configurado fica isento; com sinal, a fila é ge
   });
   assert.equal(booked.res.status, 201);
   assert.equal(booked.body.sinal_valor, 10);
-  assert.equal(booked.body.booking.sinal_status, "isento");
+  assert.equal(linhaAgendamento(sqlite, booked.body.identifier).sinal_status, "isento");
   assert.equal(booked.body.pix_payload, "");
   const fila = await req("/api/lembretes");
   assert.equal(fila.body.fila.length, 3);
@@ -167,7 +168,7 @@ test("fase3: sinal fixo sem Pix configurado fica isento; com sinal, a fila é ge
   assert.ok(fila.body.fila[0].whatsapp_link.startsWith("https://wa.me/55"));
   const gerar = await req("/api/lembretes/gerar", {
     method: "POST",
-    body: JSON.stringify({ agendamento_id: booked.body.booking.id }),
+    body: JSON.stringify({ agendamento_id: linhaAgendamento(sqlite, booked.body.identifier).id }),
   });
   assert.equal(gerar.body.total, 3);
   const fila2 = await req("/api/lembretes");
@@ -175,12 +176,12 @@ test("fase3: sinal fixo sem Pix configurado fica isento; com sinal, a fila é ge
   const conf = fila.body.fila.find((f: any) => f.tipo === "confirmacao");
   const enviado = await req(`/api/lembretes/${conf.id}/enviado`, { method: "POST" });
   assert.equal(enviado.res.status, 200);
-  const detalhe = await req(`/api/owner/agendamentos/${booked.body.booking.id}`);
+  const detalhe = await req(`/api/owner/agendamentos/${linhaAgendamento(sqlite, booked.body.identifier).id}`);
   assert.equal(detalhe.body.status, "confirmado");
 });
 
 test("fase3: opt-out de WhatsApp não gera fila; retorno lista quem sumiu", async () => {
-  const { req } = setup({ FACIN_SUPORTE_TOKEN: "tok-suporte" });
+  const { req, sqlite } = setup({ FACIN_SUPORTE_TOKEN: "tok-suporte" });
   const gratis = await req("/api/retencao/retorno");
   assert.equal(gratis.res.status, 402);
   assert.equal(gratis.body.recurso, "hora_de_voltar");
@@ -194,8 +195,8 @@ test("fase3: opt-out de WhatsApp não gera fila; retorno lista quem sumiu", asyn
       data: nextWorkday(), hora: "08:00", termo_aceito: true,
     }),
   });
-  const pacienteId = booked.body.booking.paciente_id as number;
-  const bookingId = booked.body.booking.id as number;
+  const pacienteId = linhaAgendamento(sqlite, booked.body.identifier).paciente_id as number;
+  const bookingId = linhaAgendamento(sqlite, booked.body.identifier).id as number;
   await req(`/api/owner/pacientes/${pacienteId}/opt-out`, {
     method: "POST", body: JSON.stringify({ nao_receber_whatsapp: true }),
   });
@@ -215,7 +216,7 @@ test("fase3: opt-out de WhatsApp não gera fila; retorno lista quem sumiu", asyn
 });
 
 test("fase3: vitrine /p/<slug> é pública e isolada por tenant", async () => {
-  const { req } = setup();
+  const { req, sqlite } = setup();
   const { tenant } = await loginAs(req, "dona@sorriso.com", "senha123", "Consultório Sorriso Flor");
   const loja = await req(`/api/public/loja?tenant=${tenant}`);
   assert.equal(loja.res.status, 200);

@@ -103,6 +103,28 @@ export async function api<T>(method: string, path: string, body?: unknown, opts?
   }
 }
 
+/** Baixa um arquivo de uma rota do dono (com o token) e oferece para salvar. */
+export async function baixarArquivo(path: string, nomeArquivo: string): Promise<void> {
+  const token = getToken();
+  const tenant = getTenant();
+  const headers: Record<string, string> = {};
+  if (token) headers.authorization = `Bearer ${token}`;
+  if (tenant) headers["x-facin-tenant"] = tenant;
+  const res = await fetch(path, { headers });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new ApiError((data as { error?: string }).error || `Erro ${res.status}`, res.status, data);
+  }
+  const url = URL.createObjectURL(await res.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = nomeArquivo;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export interface Procedimento {
   id: number;
   name: string;

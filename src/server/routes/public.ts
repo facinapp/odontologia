@@ -4,37 +4,55 @@
  * Tudo aqui é público por natureza: procedimentos, dentistas, horários,
  * pacotes e o agendamento em si. O tenant vem de `?tenant=` (vitrine) ou
  * do host. Nada aqui toca dado do dono.
+ *
+ * Dado clínico (prontuário, alergias, observações), telefone, nome e
+ * valores do paciente NUNCA saem por aqui: quem sabe o telefone e o código
+ * vê só data, hora, procedimento, dentista e status (`agendamentoPublico`).
  */
 import { Hono } from "hono";
 import { get, query, run } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
-import { getSettings, horarioDoDia, isFolga } from "../lib/settings.ts";
-import { createBooking, cancelBooking } from "../lib/create-booking.ts";
-import { getBookingByIdentifier, dentistaOcupado, listBookingsForPaciente } from "../lib/bookings.ts";
+import { getSettings, horarioDoDia, isFolga, nomeDaLoja, pixDaLoja } from "../lib/settings.ts";
+import { createBooking, cancelBooking, isPastDateTime } from "../lib/create-booking.ts";
+import { getBookingByIdentifier, dentistaOcupado, listBookingsForPaciente, type BookingRow } from "../lib/bookings.ts";
 import { carregarAgendamentoFila, gerarFilaParaAgendamento, limparFilaPendente } from "../lib/lembretes.ts";
-import { digitsOnly, isValidPhoneBR, isValidDateBR, minutesToTime } from "../../shared/format.ts";
+import { digitsOnly, isValidPhoneBR, isValidDateBR, isValidTimeBR, minutesToTime } from "../../shared/format.ts";
 import { ensureSeeded } from "../seed.ts";
 import { situacaoPlano, MSG_PAUSADO_PUBLICO } from "../lib/plano.ts";
 import { PLANO_CONFIG } from "../lib/plano-config.ts";
 
 export const publicRoutes = new Hono();
 
-const SHOP_DEFAULT = "Odontologia Piloto";
+/** O que uma rota aberta pode mostrar de um agendamento: data, hora,
+ * procedimento, dentista, status e o código. Nada de prontuário,
+ * observações, telefone, nome ou valores do paciente. */
+export function agendamentoPublico(b: BookingRow | null) {
+  if (!b) return null;
+  return {
+    identifier: String(b.identifier ?? ""),
+    scheduled_date: String(b.scheduled_date ?? ""),
+    start_time: String(b.start_time ?? ""),
+    end_time: String(b.end_time ?? ""),
+    status: String(b.status ?? ""),
+    procedimento_name: String(b.procedimento_name ?? ""),
+    dentista_name: String(b.dentista_name ?? ""),
+  };
+}
 
 publicRoutes.get("/api/public/loja", async (c) => {
   await ensureSeeded();
   const tenant = tenantId(c);
   const settings = await getSettings(tenant);
-  const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || SHOP_DEFAULT;
+  const shopName = await nomeDaLoja(tenant, settings, c.env as Record<string, unknown> | undefined);
   const plano = await situacaoPlano(tenant);
   return c.json({
     tenant,
-    nome: settings.nome || shopName,
+    nome: shopName,
     whatsapp: settings.whatsapp,
     endereco: settings.endereco,
     horarios: settings.horarios,
     pix: {
-      configurado: Boolean(c.env?.FACIN_PIX_CHAVE && c.env?.FACIN_PIX_NOME && c.env?.FACIN_PIX_CIDADE),
+      configurado: pixDaLoja(settings, tenant, c.env as Record<string, unknown> | undefined, shopName) !== null,
     },
     marca_facin: plano.marca_facin,
     marca_atribuicao: plano.marca_facin ? PLANO_CONFIG.marcaAtribuicao : "",
@@ -219,7 +237,7 @@ publicRoutes.post("/api/public/agendamentos", async (c) => {
   );
   if (!result.ok) return c.json({ error: result.error }, 400);
   const settings = await getSettings(tenant);
-  const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || SHOP_DEFAULT;
+  const shopName = await nomeDaLoja(tenant, settings, c.env as Record<string, unknown> | undefined);
   const apt = await carregarAgendamentoFila(tenant, result.bookingId!);
   if (apt) await gerarFilaParaAgendamento(tenant, shopName, apt, settings.lembrete_janelas);
   const booking = await getBookingByIdentifier(tenant, result.identifier!);
@@ -231,7 +249,7 @@ publicRoutes.post("/api/public/agendamentos", async (c) => {
     sinal_valor: result.sinalValor,
     sinal_pix: result.sinalPix ?? "",
     pix_payload: result.pixPayload ?? "",
-    booking,
+    booking: agendamentoPublico(booking),
   }, 201);
 });
 
@@ -245,7 +263,7 @@ publicRoutes.get("/api/public/meus-agendamentos", async (c) => {
   );
   if (!paciente) return c.json({ agendamentos: [] });
   const rows = await listBookingsForPaciente(tenant, paciente.id);
-  return c.json({ agendamentos: rows });
+  return c.json({ agendamentos: rows.map(agendamentoPublico) });
 });
 
 publicRoutes.post("/api/public/agendamentos/:id/cancelar", async (c) => {
@@ -284,6 +302,15 @@ publicRoutes.post("/api/public/agendamentos/:id/remarcar", async (c) => {
     return c.json({ error: "Este agendamento não pode ser remarcado." }, 400);
   }
   const dentistaId = Number(body?.dentista_id ?? booking.dentista_id);
+  // O dentista do corpo tem de ser deste consultório.
+  const dentista = await get<{ id: number }>(
+    "SELECT id FROM dentistas WHERE id = ? AND tenant_id = ?", [dentistaId, tenant],
+  );
+  if (!dentista) return c.json({ error: "Dentista não encontrado." }, 400);
+  if (!isValidTimeBR(String(body?.hora ?? ""))) return c.json({ error: "Hora inválida." }, 400);
+  if (isPastDateTime(String(body!.data), String(body!.hora), new Date())) {
+    return c.json({ error: "Escolha um horário no futuro." }, 400);
+  }
   const procedimento = await get<{ duration: number }>(
     "SELECT duration FROM procedimentos WHERE id = ? AND tenant_id = ?", [booking.procedimento_id, tenant],
   );
@@ -310,13 +337,13 @@ publicRoutes.post("/api/public/agendamentos/:id/remarcar", async (c) => {
   if (apt) {
     await gerarFilaParaAgendamento(
       tenant,
-      (c.env?.FACIN_SHOP_NAME as string) || settings.nome || SHOP_DEFAULT,
+      await nomeDaLoja(tenant, settings, c.env as Record<string, unknown> | undefined),
       apt,
       settings.lembrete_janelas,
     );
   }
   const updated = await getBookingByIdentifier(tenant, identifier);
-  return c.json({ ok: true, booking: updated });
+  return c.json({ ok: true, booking: agendamentoPublico(updated) });
 });
 
 publicRoutes.get("/api/public/auth-config", async (c) => {
@@ -327,7 +354,7 @@ publicRoutes.get("/api/public/auth-config", async (c) => {
     google: true,
     emailSenha: true,
     pin: true,
-    shopName: settings.nome || (c.env?.FACIN_SHOP_NAME as string) || SHOP_DEFAULT,
+    shopName: await nomeDaLoja(tenant, settings, c.env as Record<string, unknown> | undefined),
   });
 });
 

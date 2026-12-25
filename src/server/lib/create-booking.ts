@@ -1,23 +1,30 @@
 /**
  * Criação de agendamento — a regra de negócio central da odontologia.
  *
- * Valida: nome, telefone com DDD, procedimento, dentista, data e hora,
- * termo aceito. Resolve o paciente pelo telefone (cria quando não existe,
+ * Valida: nome, telefone com DDD, procedimento, dentista, data e hora e,
+ * no agendamento público, o termo aceito pelo próprio paciente (gravado com
+ * data/hora e versão em `termo_aceito_em`/`termo_versao`). Agendamento
+ * criado pelo painel ou retorno NUNCA grava o termo como aceito em nome do
+ * paciente. Resolve o paciente pelo telefone (cria quando não existe,
  * com número próprio do consultório). Verifica conflito de horário do
  * dentista pela duração do procedimento. Resolve o pagamento nesta ordem:
  * crédito de pacote válido -> avulso (preço do procedimento). Sinal via
- * Pix conforme as configurações e o flag exige_sinal do procedimento
- * (sem FACIN_PIX_CHAVE, o agendamento segue com sinal_status=isento).
+ * Pix conforme as configurações e o flag exige_sinal do procedimento, na
+ * chave Pix do próprio consultório (sem chave, o agendamento segue com
+ * sinal_status=isento). FACIN_PIX_* do Worker só vale para o tenant piloto.
  */
 import { get, query, run } from "../db.ts";
 import { digitsOnly, isValidDateBR, isValidTimeBR, isValidPhoneBR, minutesToTime } from "../../shared/format.ts";
 import { nextBookingIdentifier } from "./identifiers.ts";
-import { getSettings, horarioDoDia, isFolga, type Settings } from "./settings.ts";
+import { getSettings, horarioDoDia, isFolga, pixDaLoja, nomeDaLoja, type Settings } from "./settings.ts";
 import { dentistaOcupado, getBooking, calcularComissao } from "./bookings.ts";
 import { calcularSinal } from "./retencao.ts";
 import { buildPixPayload } from "../core/pix.ts";
 import { nextPacienteNumero } from "../seed.ts";
 import { registrarConsultaConcluida } from "./plano.ts";
+
+/** Versão do termo de consentimento mostrado na agenda pública (src/client/public/agendar.tsx). */
+export const TERMO_VERSAO = "2026-12";
 
 export interface CreateBookingInput {
   tenant: string;
@@ -29,6 +36,7 @@ export interface CreateBookingInput {
   data: string;
   hora: string;
   observacoes?: string;
+  /** O paciente marcou o termo na agenda pública. Só vale para origem pública. */
   termoAceito: boolean;
   origem?: string;
   retornoDeId?: number;
@@ -91,7 +99,13 @@ export async function createBooking(
   const telefone = digitsOnly(input.telefone ?? "");
   if (nome.length < 2) return { ok: false, error: "Informe o nome completo." };
   if (!isValidPhoneBR(telefone)) return { ok: false, error: "Informe o telefone com DDD." };
-  if (!input.termoAceito) return { ok: false, error: "É preciso aceitar o termo de responsabilidade." };
+  const publico = (input.origem ?? "agendamento_publico") === "agendamento_publico";
+  if (publico && input.termoAceito !== true) {
+    return { ok: false, error: "É preciso aceitar o termo de responsabilidade e de uso dos dados." };
+  }
+  // Só o próprio paciente aceita o termo, na agenda pública. O painel e o
+  // retorno não gravam consentimento em nome dele.
+  const termoAceito = publico && input.termoAceito === true;
   if (!Number.isInteger(input.procedimentoId) || input.procedimentoId <= 0) {
     return { ok: false, error: "Escolha o procedimento." };
   }
@@ -152,7 +166,9 @@ export async function createBooking(
       [tenant, numero, nome, (input.email ?? "").trim(), telefone],
     );
     paciente = { id: Number(res.lastInsertRowid), name: nome };
-  } else if (paciente.name !== nome) {
+  } else if (paciente.name !== nome && !publico) {
+    // Só o dono corrige o nome de um paciente já cadastrado. Pela agenda
+    // pública, quem digita o telefone de outra pessoa não troca o nome dela.
     await run("UPDATE pacientes SET name = ? WHERE id = ? AND tenant_id = ?", [nome, paciente.id, tenant]);
   }
 
@@ -174,23 +190,22 @@ export async function createBooking(
       ? calcularSinal("percentual", 20, total)
       : calcularSinal(settings.sinal_tipo, settings.sinal_valor, total))
     : 0;
-  const pixChave = typeof env.FACIN_PIX_CHAVE === "string" ? env.FACIN_PIX_CHAVE : "";
-  const pixNome = typeof env.FACIN_PIX_NOME === "string" ? env.FACIN_PIX_NOME : "";
-  const pixCidade = typeof env.FACIN_PIX_CIDADE === "string" ? env.FACIN_PIX_CIDADE : "";
+  const pix = sinalValor > 0 ? pixDaLoja(settings, tenant, env, await nomeDaLoja(tenant, settings, env)) : null;
   let sinalPix = "";
   let pixPayload = "";
-  if (sinalValor > 0 && pixChave && pixNome && pixCidade) {
-    pixPayload = buildPixPayload({ chave: pixChave, nome: pixNome, cidade: pixCidade, valor: sinalValor });
+  if (pix) {
+    pixPayload = buildPixPayload({ chave: pix.chave, nome: pix.nome, cidade: pix.cidade, valor: sinalValor });
     sinalPix = pixPayload;
   }
   const sinalStatus = sinalValor <= 0 ? "isento" : pixPayload ? "pendente" : "isento";
 
   const identifier = await nextBookingIdentifier();
   const res = await run(
-    `INSERT INTO agendamentos (tenant_id, identifier, paciente_id, procedimento_id, dentista_id, scheduled_date, start_time, end_time, status, origem, observacoes, termo_aceito, total, credito_origem, sinal_valor, sinal_status, sinal_pix, retorno_de_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'agendado', ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO agendamentos (tenant_id, identifier, paciente_id, procedimento_id, dentista_id, scheduled_date, start_time, end_time, status, origem, observacoes, termo_aceito, termo_aceito_em, termo_versao, total, credito_origem, sinal_valor, sinal_status, sinal_pix, retorno_de_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'agendado', ?, ?, ?, ${termoAceito ? "datetime('now')" : "''"}, ?, ?, ?, ?, ?, ?, ?)`,
     [tenant, identifier, paciente.id, procedimento.id, dentista.id, input.data, input.hora, fimHora,
-     input.origem ?? "agendamento_publico", (input.observacoes ?? "").trim(), total, creditoOrigem,
+     input.origem ?? "agendamento_publico", (input.observacoes ?? "").trim(),
+     termoAceito ? 1 : 0, termoAceito ? TERMO_VERSAO : "", total, creditoOrigem,
      sinalValor, sinalStatus, sinalPix, input.retornoDeId ?? 0],
   );
   const bookingId = Number(res.lastInsertRowid);
@@ -307,7 +322,7 @@ export async function concluirConsulta(
         data: retornoData,
         hora: booking.start_time,
         observacoes: `Retorno da consulta ${booking.identifier}`,
-        termoAceito: true,
+        termoAceito: false,
         origem: "retorno",
         retornoDeId: booking.id,
         permitirPassado: true,

@@ -5,6 +5,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "./index.ts";
+import { comoDono, linhaAgendamento } from "./test-helpers.ts";
 import { makeTestDb } from "./test-db.ts";
 import { bindDatabase } from "./db.ts";
 import { definirPlano, mesDe, registrarConsultaConcluida, situacaoPlano } from "./lib/plano.ts";
@@ -29,7 +30,7 @@ function setup() {
   const app = createApp();
   const env = { DB: db as never, FACIN_SUPORTE_TOKEN: "tok-suporte" };
   const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
-    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(headers ?? {}) } }, env);
+    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(await comoDono(sqlite, path, headers ?? {})) } }, env);
     const body = await res.json().catch(() => ({}));
     return { res, body: body as Record<string, any> };
   };
@@ -59,10 +60,10 @@ async function encher(tenant: string, n: number, now: Date) {
 }
 
 test("plano: contador sobe só na conclusão e uma única vez por consulta", async () => {
-  const { req } = setup();
+  const { req, sqlite } = setup();
   const criado = await marcar(req, "08:00");
   assert.equal(criado.res.status, 201);
-  const id = criado.body.booking.id as number;
+  const id = linhaAgendamento(sqlite, criado.body.identifier).id as number;
   assert.equal((await req("/api/owner/plano")).body.uso, 0, "criar não conta");
 
   await req(`/api/owner/agendamentos/${id}/status`, { method: "PATCH", body: JSON.stringify({ status: "confirmado" }) });
@@ -82,7 +83,7 @@ test("plano: contador sobe só na conclusão e uma única vez por consulta", asy
   assert.equal((await req("/api/owner/plano")).body.uso, 1, "mesmo registro não conta duas vezes");
 
   const cancelado = await marcar(req, "10:00");
-  await req(`/api/owner/agendamentos/${cancelado.body.booking.id}/status`, {
+  await req(`/api/owner/agendamentos/${linhaAgendamento(sqlite, cancelado.body.identifier).id}/status`, {
     method: "PATCH", body: JSON.stringify({ status: "cancelado" }),
   });
   assert.equal((await req("/api/owner/plano")).body.uso, 1, "cancelar não conta");
@@ -108,7 +109,7 @@ test("plano: mês em America/Sao_Paulo e virada de mês zera a contagem", async 
 });
 
 test("plano: aviso aos 80% e teto abre carência de 72h sem bloquear nada", async () => {
-  const { req } = setup();
+  const { req, sqlite } = setup();
   const agora = new Date();
   await encher("default", Math.ceil(TETO * 0.8), agora);
   assert.equal((await situacaoPlano("default", agora)).estado, "aviso");
@@ -136,7 +137,7 @@ test("plano: aviso aos 80% e teto abre carência de 72h sem bloquear nada", asyn
 test("plano: fim da carência pausa só consulta nova; agenda, conclusão, caixa e prontuário seguem", async () => {
   const { req, sqlite } = setup();
   const marcada = await marcar(req, "08:00");
-  const id = marcada.body.booking.id as number;
+  const id = linhaAgendamento(sqlite, marcada.body.identifier).id as number;
   await req(`/api/owner/agendamentos/${id}/status`, { method: "PATCH", body: JSON.stringify({ status: "confirmado" }) });
 
   await encher("default", TETO, new Date());
@@ -165,8 +166,8 @@ test("plano: fim da carência pausa só consulta nova; agenda, conclusão, caixa
   const retorno = (await req("/api/owner/agendamentos")).body.agendamentos.find((b: any) => b.origem === "retorno");
   assert.ok(retorno, "retorno marcado ao concluir nunca é travado");
 
-  assert.equal((await req(`/api/owner/caixa?data=${marcada.body.booking.scheduled_date}`)).body.total, 50);
-  const pacienteId = marcada.body.booking.paciente_id as number;
+  assert.equal((await req(`/api/owner/caixa?data=${linhaAgendamento(sqlite, marcada.body.identifier).scheduled_date}`)).body.total, 50);
+  const pacienteId = linhaAgendamento(sqlite, marcada.body.identifier).paciente_id as number;
   assert.equal((await req(`/api/owner/pacientes/${pacienteId}/prontuario`)).body.prontuario.length, 1);
   assert.equal((await req("/api/owner/agendamentos")).res.status, 200);
   assert.equal((await req("/api/owner/pacientes")).res.status, 200);
@@ -177,7 +178,7 @@ test("plano: fim da carência pausa só consulta nova; agenda, conclusão, caixa
 });
 
 test("plano: pago é ilimitado e nunca bloqueia; ativação manual fica registrada", async () => {
-  const { req } = setup();
+  const { req, sqlite } = setup();
   const semToken = await req("/api/suporte/plano", { method: "POST", body: JSON.stringify({ tenant: "default", plano: "pago" }) });
   assert.equal(semToken.res.status, 403);
   const ativa = await req("/api/suporte/plano", {
@@ -230,7 +231,7 @@ test("plano: tenant A não enxerga nem afeta o uso do tenant B", async () => {
 });
 
 test("plano: marca facin aparece no grátis e some no pago", async () => {
-  const { req } = setup();
+  const { req, sqlite } = setup();
   const cad = await req("/api/auth/cadastro", { method: "POST", body: JSON.stringify({ email: "m@sorriso.com", senha: "senha123", nome_consultorio: "Sorriso Marca" }) });
   const t = cad.body.tenant as string;
 

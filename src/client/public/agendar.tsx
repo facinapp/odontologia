@@ -347,10 +347,10 @@ export function Agendar() {
             <p style={{ color: "#57534C", marginTop: 16 }}>Nenhuma consulta encontrada para este telefone.</p>
           )}
           {meus.map((b) => (
-            <div key={b.id} class="card" style={{ marginTop: 12 }}>
+            <div key={b.identifier} class="card" style={{ marginTop: 12 }}>
               <p style={{ margin: 0, fontWeight: 600 }}>{b.procedimento_name}</p>
               <p style={{ margin: "6px 0 0", color: "#4A4640", fontSize: 14 }}>
-                {formatISODateBR(b.scheduled_date)} às {b.start_time} · {formatBRL(b.total)}
+                {formatISODateBR(b.scheduled_date)} às {b.start_time}{b.dentista_name ? ` · ${b.dentista_name}` : ""}
               </p>
               <p style={{ margin: "4px 0 0", color: "#57534C", fontSize: 13 }}>
                 Código {b.identifier} · {b.status}
@@ -586,7 +586,9 @@ export function Agendar() {
             />
             <span style={{ fontSize: 14, color: "#4A4640" }}>
               Li e aceito o termo: informo ao dentista qualquer alergia, condição de saúde ou medicamento
-              em uso antes do atendimento.
+              em uso antes do atendimento, e autorizo o consultório a guardar meus dados de saúde
+              (prontuário) para o meu atendimento, como explica a{" "}
+              <a href="/privacidade" target="_blank" rel="noopener" style={{ color: "#12663D" }}>política de privacidade</a>.
             </span>
           </label>
 

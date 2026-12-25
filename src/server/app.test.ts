@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "./index.ts";
+import { comoDono, linhaAgendamento } from "./test-helpers.ts";
 import { makeTestDb } from "./test-db.ts";
 
 function isoOf(d: Date): string {
@@ -30,15 +31,15 @@ function nextSunday(): string {
 }
 
 function setup(envExtra: Record<string, unknown> = {}) {
-  const { db } = makeTestDb();
+  const { db, sqlite } = makeTestDb();
   const app = createApp();
   const env = { DB: db as never, ...envExtra };
   const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
-    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(headers ?? {}) } }, env);
+    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(await comoDono(sqlite, path, headers ?? {})) } }, env);
     const body = await res.json().catch(() => ({}));
     return { res, body: body as Record<string, any> };
   };
-  return { app, env, req };
+  return { app, env, req, sqlite };
 }
 
 const BOOKING = (over: Record<string, unknown> = {}) => JSON.stringify({
@@ -48,7 +49,7 @@ const BOOKING = (over: Record<string, unknown> = {}) => JSON.stringify({
 });
 
 test("API: seed do piloto carrega procedimentos, dentistas e pacotes", async () => {
-  const { req } = setup();
+  const { req, sqlite } = setup();
   const { res, body } = await req("/api/public/procedimentos");
   assert.equal(res.status, 200);
   assert.equal(body.procedimentos.length, 7);
@@ -68,7 +69,7 @@ test("API: seed do piloto carrega procedimentos, dentistas e pacotes", async () 
 });
 
 test("API: agendamento público cria AGD-N com procedimento e código", async () => {
-  const { req } = setup();
+  const { req, sqlite } = setup();
   const { res, body } = await req("/api/public/agendamentos", { method: "POST", body: BOOKING() });
   assert.equal(res.status, 201);
   assert.equal(body.identifier, "AGD-1");
@@ -85,7 +86,7 @@ test("API: agendamento público cria AGD-N com procedimento e código", async ()
 });
 
 test("API: agendamento rejeita telefone sem DDD, termo não aceito e domingo fechado", async () => {
-  const { req } = setup();
+  const { req, sqlite } = setup();
   const noDdd = await req("/api/public/agendamentos", { method: "POST", body: BOOKING({ telefone: "99999-8888" }) });
   assert.equal(noDdd.res.status, 400);
   const noTermo = await req("/api/public/agendamentos", { method: "POST", body: BOOKING({ termo_aceito: false }) });
@@ -98,7 +99,7 @@ test("API: agendamento rejeita telefone sem DDD, termo não aceito e domingo fec
 });
 
 test("API: disponibilidade respeita duração; domingo vem vazio", async () => {
-  const { req } = setup();
+  const { req, sqlite } = setup();
   const date = nextWorkday();
   const { res, body } = await req(`/api/public/disponibilidade?procedimento_id=1&dentista_id=1&data=${date}`);
   assert.equal(res.status, 200);
@@ -114,7 +115,7 @@ test("API: disponibilidade respeita duração; domingo vem vazio", async () => {
 });
 
 test("API: conflito de horário do dentista — duração invade a consulta seguinte", async () => {
-  const { req } = setup();
+  const { req, sqlite } = setup();
   const date = nextWorkday();
   // Canal 90 min às 08:00 -> termina 09:30
   const first = await req("/api/public/agendamentos", {
@@ -145,7 +146,7 @@ test("API: conflito de horário do dentista — duração invade a consulta segu
 });
 
 test("API: filtro por tenant_id isola os dados", async () => {
-  const { req } = setup();
+  const { req, sqlite } = setup();
   const created = await req("/api/public/agendamentos", { method: "POST", body: BOOKING() });
   assert.equal(created.res.status, 201);
   const mine = await req("/api/owner/agendamentos");
@@ -162,9 +163,9 @@ test("API: filtro por tenant_id isola os dados", async () => {
 });
 
 test("API: transições de status, prontuário e retorno marcado", async () => {
-  const { req } = setup();
+  const { req, sqlite } = setup();
   const created = await req("/api/public/agendamentos", { method: "POST", body: BOOKING() });
-  const id = created.body.booking.id as number;
+  const id = linhaAgendamento(sqlite, created.body.identifier).id as number;
   const skip = await req(`/api/owner/agendamentos/${id}/status`, {
     method: "PATCH", body: JSON.stringify({ status: "concluido", forma_pagamento: "pix" }),
   });
@@ -191,7 +192,7 @@ test("API: transições de status, prontuário e retorno marcado", async () => {
   assert.equal(done.body.booking.status, "concluido");
   assert.equal(done.body.booking.comissao_valor, 15); // 30% de 50
   assert.equal(done.body.booking.forma_pagamento, "pix");
-  const pacienteId = created.body.booking.paciente_id as number;
+  const pacienteId = linhaAgendamento(sqlite, created.body.identifier).paciente_id as number;
   const pront = await req(`/api/owner/pacientes/${pacienteId}/prontuario`);
   assert.equal(pront.body.prontuario.length, 1);
   assert.equal(pront.body.prontuario[0].dente_regiao, "36");
@@ -208,10 +209,10 @@ test("API: transições de status, prontuário e retorno marcado", async () => {
 });
 
 test("API: caixa do dia soma procedimentos concluídos por forma e dentista", async () => {
-  const { req } = setup({ FACIN_SUPORTE_TOKEN: "tok-suporte" });
+  const { req, sqlite } = setup({ FACIN_SUPORTE_TOKEN: "tok-suporte" });
   const date = nextWorkday();
   const created = await req("/api/public/agendamentos", { method: "POST", body: BOOKING({ data: date }) });
-  const id = created.body.booking.id as number;
+  const id = linhaAgendamento(sqlite, created.body.identifier).id as number;
   await req(`/api/owner/agendamentos/${id}/status`, { method: "PATCH", body: JSON.stringify({ status: "confirmado" }) });
   const before = await req(`/api/owner/caixa?data=${date}`);
   assert.equal(before.body.total, 0);
@@ -237,7 +238,7 @@ test("API: caixa do dia soma procedimentos concluídos por forma e dentista", as
 });
 
 test("API: privacidade e health respondem", async () => {
-  const { req } = setup();
+  const { req, sqlite } = setup();
   const { res, body } = await req("/api/health");
   assert.equal(res.status, 200);
   assert.equal(body.app, "facin-odontologia");
@@ -245,26 +246,15 @@ test("API: privacidade e health respondem", async () => {
   assert.equal(priv.res.status, 200);
 });
 
-test("guarda: com AUD placeholder, /api/owner/* segue em modo piloto aberto", async () => {
-  const { req } = setup({
-    CF_ACCESS_TEAM_DOMAIN: "facin.cloudflareaccess.com",
-    CF_ACCESS_AUD: "PREENCHER_APOS_ACCESS",
-  });
-  const resumo = await req("/api/owner/resumo");
-  assert.equal(resumo.res.status, 200);
-  const pub = await req("/api/public/procedimentos");
-  assert.equal(pub.res.status, 200);
-});
-
-test("guarda: com Access configurado, /api/owner/* sem JWT é 401; rotas públicas seguem 200", async () => {
-  const { req } = setup({
-    CF_ACCESS_TEAM_DOMAIN: "facin.cloudflareaccess.com",
-    CF_ACCESS_AUD: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
-  });
-  const resumo = await req("/api/owner/resumo");
+test("guarda: sem token, /api/owner/* é 401 mesmo sem PIN criado; rotas públicas seguem 200", async () => {
+  const { req } = setup();
+  const semToken = { authorization: "" };
+  const resumo = await req("/api/owner/resumo", undefined, semToken);
   assert.equal(resumo.res.status, 401);
-  const caixa = await req("/api/owner/caixa");
+  const caixa = await req("/api/owner/caixa", undefined, semToken);
   assert.equal(caixa.res.status, 401);
+  const ajustes = await req("/api/settings", undefined, semToken);
+  assert.equal(ajustes.res.status, 401);
   const pub = await req("/api/public/procedimentos");
   assert.equal(pub.res.status, 200);
   assert.equal(pub.body.procedimentos.length, 7);
@@ -272,7 +262,7 @@ test("guarda: com Access configurado, /api/owner/* sem JWT é 401; rotas públic
   assert.equal(health.res.status, 200);
 });
 
-test("guarda: sem Access configurado, rotas do dono seguem em modo piloto aberto", async () => {
+test("guarda: com o token do dono, as rotas do dono respondem 200", async () => {
   const { req } = setup();
   const resumo = await req("/api/owner/resumo");
   assert.equal(resumo.res.status, 200);
@@ -281,13 +271,13 @@ test("guarda: sem Access configurado, rotas do dono seguem em modo piloto aberto
 });
 
 test("API: sinal de procedimento com exige_sinal fica isento sem Pix configurado", async () => {
-  const { req } = setup();
+  const { req, sqlite } = setup();
   const booked = await req("/api/public/agendamentos", {
     method: "POST",
     body: BOOKING({ procedimento_id: 4, dentista_id: 1, telefone: "(81) 92222-3333" }), // clareamento
   });
   assert.equal(booked.res.status, 201);
   assert.equal(booked.body.sinal_valor, 120); // 20% de 600
-  assert.equal(booked.body.booking.sinal_status, "isento");
+  assert.equal(linhaAgendamento(sqlite, booked.body.identifier).sinal_status, "isento");
   assert.equal(booked.body.pix_payload, "");
 });

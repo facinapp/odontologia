@@ -3,15 +3,22 @@
  * prontuário e caixa.
  *
  * O PIN (setup/login/status) é público por necessidade; o resto passa
- * pela guarda do index.ts e exige login (Access, conta, PIN ou modo
- * piloto). `requireOwnerStrict` vale para /api/owner/*: Access JWT OU
- * token do dono (conta/PIN); nunca só Access.
+ * pela guarda do index.ts e exige o token do dono do próprio consultório.
+ * O login por PIN tem limite de tentativas por tenant e por IP.
+ *
+ * Direitos do titular (LGPD art. 18): o dono exporta todos os dados de um
+ * paciente (JSON) e exclui o paciente com todos os registros dele, inclusive
+ * o prontuário.
  */
 import { Hono } from "hono";
 import { get, query, run } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
-import { requireOwner, requireOwnerStrict, setupOwnerPin, loginOwnerPin, ownerHasPin, accessConfigured } from "../lib/auth.ts";
-import { getSettings } from "../lib/settings.ts";
+import { requireOwner, requireOwnerStrict, setupOwnerPin, loginOwnerPin, ownerHasPin, criarPinDaConta } from "../lib/auth.ts";
+import {
+  LIMITE_CONTA, LIMITE_IP, ipDoPedido, segundosBloqueado, registrarTentativa,
+  limparTentativas, mensagemBloqueio,
+} from "../core/limite.ts";
+import { getSettings, nomeDaLoja } from "../lib/settings.ts";
 import { createBooking, cancelBooking, concluirConsulta } from "../lib/create-booking.ts";
 import {
   getBooking, listBookingsForDate, caixaDoDia, resumoDoDia, canTransition,
@@ -22,8 +29,6 @@ import { situacaoPlano, recursoLiberado, MSG_PAUSADO_PAINEL } from "../lib/plano
 import { PLANO_CONFIG, RECURSOS_PAGOS } from "../lib/plano-config.ts";
 
 export const ownerRoutes = new Hono();
-
-const SHOP_DEFAULT = "Odontologia Piloto";
 
 function todayISO(): string {
   return new Date().toISOString().slice(0, 10);
@@ -37,13 +42,24 @@ async function guard(c: Parameters<typeof requireOwner>[0]) {
 
 /* ---------- PIN do dono ---------- */
 
+// Sem token, o setup só cria o primeiro PIN do piloto (`default`) numa
+// instalação nova. Um consultório cadastrado só cria o PIN já logado na conta.
 ownerRoutes.post("/api/owner/setup", async (c) => {
   const tenant = tenantId(c);
   const body = await c.req.json().catch(() => null) as { pin?: string } | null;
-  const result = await setupOwnerPin(c, tenant, String(body?.pin ?? ""));
+  const pin = String(body?.pin ?? "");
+  if (await requireOwner(c as never)) {
+    const result = await criarPinDaConta(tenant, pin);
+    if (!result.ok) return c.json({ error: result.error }, result.status ?? 400);
+    return c.json({ ok: true });
+  }
+  if (await ownerHasPin(c, tenant)) {
+    return c.json({ error: "PIN já criado para este consultório — entre com o PIN." }, 409);
+  }
+  const result = await setupOwnerPin(c, tenant, pin);
   if (!result.ok) {
-    const status = result.error?.includes("já criado") ? 409 : 400;
-    return c.json({ error: result.error }, status);
+    if (result.status === 409) return c.json({ error: "Entre com a conta do consultório para criar o PIN." }, 401);
+    return c.json({ error: result.error }, result.status ?? 400);
   }
   return c.json({ ok: true });
 });
@@ -51,21 +67,29 @@ ownerRoutes.post("/api/owner/setup", async (c) => {
 ownerRoutes.post("/api/owner/login", async (c) => {
   const tenant = tenantId(c);
   const body = await c.req.json().catch(() => null) as { pin?: string } | null;
+  const chaves = [`pin:${tenant}`, `ip:${ipDoPedido(c)}`];
+  const espera = await segundosBloqueado(chaves);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const result = await loginOwnerPin(c, tenant, String(body?.pin ?? ""));
-  if (!result.ok) return c.json({ error: result.error }, 401);
+  if (!result.ok) {
+    await registrarTentativa(chaves[0], LIMITE_CONTA);
+    await registrarTentativa(chaves[1], LIMITE_IP);
+    return c.json({ error: result.error }, 401);
+  }
+  await limparTentativas(chaves[0]);
   return c.json({ ok: true, token: result.token, tenant });
 });
 
 ownerRoutes.get("/api/owner/status", async (c) => {
   const tenant = tenantId(c);
   const hasPin = await ownerHasPin(c, tenant);
-  return c.json({ tenant, hasPin, accessConfigured: accessConfigured(c) });
+  return c.json({ tenant, hasPin });
 });
 
 ownerRoutes.get("/api/owner/me", async (c) => {
   const owner = await requireOwnerStrict(c);
   if (!owner) return c.json({ error: "Login necessário." }, 401);
-  return c.json({ tenant: owner.tenant, email: owner.email ?? null, iss: owner.iss ?? null });
+  return c.json({ tenant: owner.tenant, iss: owner.iss ?? null });
 });
 
 /* ---------- Resumo e caixa ---------- */
@@ -77,7 +101,7 @@ ownerRoutes.get("/api/owner/resumo", async (c) => {
   const data = c.req.query("data") ?? todayISO();
   const resumo = await resumoDoDia(tenant, data);
   const settings = await getSettings(tenant);
-  return c.json({ ...resumo, shopName: settings.nome || (c.env?.FACIN_SHOP_NAME as string) || SHOP_DEFAULT });
+  return c.json({ ...resumo, shopName: await nomeDaLoja(tenant, settings, c.env as Record<string, unknown> | undefined) });
 });
 
 ownerRoutes.get("/api/owner/caixa", async (c) => {
@@ -122,16 +146,16 @@ ownerRoutes.get("/api/owner/agendamentos", async (c) => {
   } else if (pacienteId > 0) {
     rows = await query(
       `SELECT b.*, c.name as paciente_name, c.phone as paciente_phone, s.name as procedimento_name, st.name as dentista_name
-       FROM agendamentos b LEFT JOIN pacientes c ON c.id = b.paciente_id
-       LEFT JOIN procedimentos s ON s.id = b.procedimento_id LEFT JOIN dentistas st ON st.id = b.dentista_id
+       FROM agendamentos b LEFT JOIN pacientes c ON c.id = b.paciente_id AND c.tenant_id = b.tenant_id
+       LEFT JOIN procedimentos s ON s.id = b.procedimento_id AND s.tenant_id = b.tenant_id LEFT JOIN dentistas st ON st.id = b.dentista_id AND st.tenant_id = b.tenant_id
        WHERE b.tenant_id = ? AND b.paciente_id = ? ORDER BY b.scheduled_date DESC, b.start_time DESC`,
       [tenant, pacienteId],
     );
   } else {
     rows = await query(
       `SELECT b.*, c.name as paciente_name, c.phone as paciente_phone, s.name as procedimento_name, st.name as dentista_name
-       FROM agendamentos b LEFT JOIN pacientes c ON c.id = b.paciente_id
-       LEFT JOIN procedimentos s ON s.id = b.procedimento_id LEFT JOIN dentistas st ON st.id = b.dentista_id
+       FROM agendamentos b LEFT JOIN pacientes c ON c.id = b.paciente_id AND c.tenant_id = b.tenant_id
+       LEFT JOIN procedimentos s ON s.id = b.procedimento_id AND s.tenant_id = b.tenant_id LEFT JOIN dentistas st ON st.id = b.dentista_id AND st.tenant_id = b.tenant_id
        WHERE b.tenant_id = ? ORDER BY b.scheduled_date DESC, b.start_time DESC LIMIT 200`,
       [tenant],
     );
@@ -176,14 +200,15 @@ ownerRoutes.post("/api/owner/agendamentos", async (c) => {
       data: String(body.data ?? ""),
       hora: String(body.hora ?? ""),
       observacoes: body.observacoes ?? "",
-      termoAceito: true,
+      // O termo é do paciente: o painel nunca marca como aceito por ele.
+      termoAceito: false,
       origem: "painel",
     },
     (c.env ?? {}) as Record<string, unknown>,
   );
   if (!result.ok) return c.json({ error: result.error }, 400);
   const settings = await getSettings(tenant);
-  const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || SHOP_DEFAULT;
+  const shopName = await nomeDaLoja(tenant, settings, c.env as Record<string, unknown> | undefined);
   const apt = await carregarAgendamentoFila(tenant, result.bookingId!);
   if (apt) await gerarFilaParaAgendamento(tenant, shopName, apt, settings.lembrete_janelas);
   return c.json({ ok: true, identifier: result.identifier }, 201);
@@ -215,7 +240,7 @@ ownerRoutes.patch("/api/owner/agendamentos/:id/status", async (c) => {
     await cancelarFilaPendente(tenant, id);
     if (result.retornoId) {
       const settings = await getSettings(tenant);
-      const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || SHOP_DEFAULT;
+      const shopName = await nomeDaLoja(tenant, settings, c.env as Record<string, unknown> | undefined);
       const apt = await carregarAgendamentoFila(tenant, result.retornoId);
       if (apt) await gerarFilaParaAgendamento(tenant, shopName, apt, settings.lembrete_janelas);
     }
@@ -415,7 +440,7 @@ ownerRoutes.get("/api/owner/pacientes/:id/pacotes", async (c) => {
   const tenant = tenantId(c);
   const rows = await query(
     `SELECT pa.*, p.nome as pacote_nome FROM pacotes_pacientes pa
-     LEFT JOIN pacotes p ON p.id = pa.pacote_id
+     LEFT JOIN pacotes p ON p.id = pa.pacote_id AND p.tenant_id = pa.tenant_id
      WHERE pa.tenant_id = ? AND pa.paciente_id = ? ORDER BY pa.comprado_em DESC`,
     [tenant, Number(c.req.param("id"))],
   );
@@ -431,5 +456,101 @@ ownerRoutes.post("/api/owner/pacientes/:id/opt-out", async (c) => {
     "UPDATE pacientes SET nao_receber_whatsapp = ? WHERE id = ? AND tenant_id = ?",
     [body?.nao_receber_whatsapp ? 1 : 0, pacienteId, tenant],
   );
+  return c.json({ ok: true });
+});
+
+/* ---------- Direitos do titular (LGPD): exportar e excluir ---------- */
+
+/**
+ * Todos os dados de UM paciente deste consultório, num JSON para baixar:
+ * cadastro, agendamentos (com o consentimento registrado), prontuário,
+ * pacotes, mensagens e lembretes. É o que o dono entrega quando o titular
+ * pede acesso ou portabilidade.
+ */
+ownerRoutes.get("/api/owner/pacientes/:id/exportar", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const pacienteId = Number(c.req.param("id"));
+  const paciente = await get<{ id: number; numero: number }>(
+    "SELECT * FROM pacientes WHERE id = ? AND tenant_id = ?", [pacienteId, tenant],
+  );
+  if (!paciente) return c.json({ error: "Paciente não encontrado." }, 404);
+  const agendamentos = await query(
+    `SELECT b.*, s.name as procedimento_name, st.name as dentista_name
+     FROM agendamentos b
+     LEFT JOIN procedimentos s ON s.id = b.procedimento_id AND s.tenant_id = b.tenant_id
+     LEFT JOIN dentistas st ON st.id = b.dentista_id AND st.tenant_id = b.tenant_id
+     WHERE b.tenant_id = ? AND b.paciente_id = ? ORDER BY b.scheduled_date, b.start_time`,
+    [tenant, pacienteId],
+  );
+  const prontuario = await query(
+    "SELECT * FROM prontuario WHERE tenant_id = ? AND paciente_id = ? ORDER BY data_atendimento, id",
+    [tenant, pacienteId],
+  );
+  const pacotes = await query(
+    `SELECT pa.*, p.nome as pacote_nome FROM pacotes_pacientes pa
+     LEFT JOIN pacotes p ON p.id = pa.pacote_id AND p.tenant_id = pa.tenant_id
+     WHERE pa.tenant_id = ? AND pa.paciente_id = ? ORDER BY pa.comprado_em, pa.id`,
+    [tenant, pacienteId],
+  );
+  const mensagens = await query(
+    `SELECT e.id, e.status, e.enviado_em, e.created_at, m.titulo, m.mensagem
+     FROM mensagem_envios e
+     LEFT JOIN mensagens_agendadas m ON m.id = e.mensagem_id AND m.tenant_id = e.tenant_id
+     WHERE e.tenant_id = ? AND e.paciente_id = ? ORDER BY e.id`,
+    [tenant, pacienteId],
+  );
+  const lembretes = await query(
+    `SELECT f.* FROM lembretes_fila f
+     JOIN agendamentos a ON a.id = f.agendamento_id AND a.tenant_id = f.tenant_id
+     WHERE f.tenant_id = ? AND a.paciente_id = ? ORDER BY f.id`,
+    [tenant, pacienteId],
+  );
+  const settings = await getSettings(tenant);
+  const dados = {
+    exportado_em: new Date().toISOString(),
+    controlador: await nomeDaLoja(tenant, settings, c.env as Record<string, unknown> | undefined),
+    operador: "facin.app",
+    paciente,
+    agendamentos,
+    prontuario,
+    pacotes,
+    mensagens,
+    lembretes,
+  };
+  return new Response(JSON.stringify(dados, null, 2), {
+    status: 200,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "content-disposition": `attachment; filename="paciente-${paciente.numero || paciente.id}.json"`,
+      "cache-control": "no-store",
+    },
+  });
+});
+
+/**
+ * Exclui o paciente e TODOS os registros dele neste consultório:
+ * prontuário, agendamentos, lembretes, envios de mensagem e pacotes. O
+ * contador de uso do plano (uso_mensal) fica, porque só guarda o número do
+ * agendamento, sem dado pessoal, e não pode zerar o limite do mês.
+ */
+ownerRoutes.delete("/api/owner/pacientes/:id", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const pacienteId = Number(c.req.param("id"));
+  const paciente = await get<{ id: number }>(
+    "SELECT id FROM pacientes WHERE id = ? AND tenant_id = ?", [pacienteId, tenant],
+  );
+  if (!paciente) return c.json({ error: "Paciente não encontrado." }, 404);
+  await run("DELETE FROM prontuario WHERE tenant_id = ? AND paciente_id = ?", [tenant, pacienteId]);
+  await run(
+    `DELETE FROM lembretes_fila WHERE tenant_id = ? AND agendamento_id IN
+       (SELECT id FROM agendamentos WHERE tenant_id = ? AND paciente_id = ?)`,
+    [tenant, tenant, pacienteId],
+  );
+  await run("DELETE FROM mensagem_envios WHERE tenant_id = ? AND paciente_id = ?", [tenant, pacienteId]);
+  await run("DELETE FROM pacotes_pacientes WHERE tenant_id = ? AND paciente_id = ?", [tenant, pacienteId]);
+  await run("DELETE FROM agendamentos WHERE tenant_id = ? AND paciente_id = ?", [tenant, pacienteId]);
+  await run("DELETE FROM pacientes WHERE id = ? AND tenant_id = ?", [pacienteId, tenant]);
   return c.json({ ok: true });
 });
