@@ -491,7 +491,8 @@ ownerRoutes.post("/api/owner/pacientes/:id/pacote", async (c) => {
   );
   if (!pacote) return c.json({ error: "Pacote não encontrado." }, 404);
   const hoje = todayISO();
-  const valido = new Date(Date.now() + pacote.validade_dias * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  // Dia de Brasília (o toISOString dava o dia UTC: um a mais entre 21h e 24h).
+  const valido = hojeLocal(new Date(Date.now() + pacote.validade_dias * 24 * 60 * 60 * 1000));
   await run(
     "INSERT INTO pacotes_pacientes (tenant_id, paciente_id, pacote_id, creditos_restantes, comprado_em, valido_ate, forma_pagamento) VALUES (?, ?, ?, ?, ?, ?, ?)",
     [tenant, pacienteId, pacoteId, pacote.sessoes_inclusas, hoje, valido, forma],
@@ -516,10 +517,11 @@ ownerRoutes.post("/api/owner/pacientes/:id/opt-out", async (c) => {
   const tenant = tenantId(c);
   const pacienteId = Number(c.req.param("id"));
   const body = await c.req.json().catch(() => null) as { nao_receber_whatsapp?: boolean } | null;
-  await run(
+  const res = await run(
     "UPDATE pacientes SET nao_receber_whatsapp = ? WHERE id = ? AND tenant_id = ?",
     [body?.nao_receber_whatsapp ? 1 : 0, pacienteId, tenant],
   );
+  if (!res.changes) return c.json({ error: "Paciente não encontrado." }, 404);
   return c.json({ ok: true });
 });
 

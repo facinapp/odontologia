@@ -1108,3 +1108,23 @@ test("migração 005: a consulta de horários repetidos acha os grupos e a resol
   assert.deepEqual(grupos(), []);
   db.exec(indice);
 });
+
+test("pacote: validade em dia de Brasília (22h30 em Brasília não conta o dia seguinte); opt-out de paciente alheio dá 404", async (t) => {
+  // 01:30 UTC do dia 29 = 22:30 do dia 28 em Brasília.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 29, 1, 30) });
+  t.after(() => t.mock.timers.reset());
+  const { req, sqlite } = setup();
+  const loja = await criarConsultorio(req, "Consultório Validade");
+  const outra = await criarConsultorio(req, "Consultório Validade B");
+  await req("POST", "/api/owner/pacientes", { name: "Paciente Validade", phone: "(81) 92222-3333" }, loja.auth);
+  const pacienteId = (sqlite.prepare("SELECT id FROM pacientes WHERE tenant_id = ? AND name = 'Paciente Validade'").get(loja.tenant) as { id: number }).id;
+  const pacote = sqlite.prepare("SELECT id, validade_dias FROM pacotes WHERE tenant_id = ? LIMIT 1").get(loja.tenant) as { id: number; validade_dias: number };
+  const r = await req("POST", `/api/owner/pacientes/${pacienteId}/pacote`, { pacote_id: pacote.id, forma_pagamento: "pix" }, loja.auth);
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  const linha = sqlite.prepare("SELECT comprado_em, valido_ate FROM pacotes_pacientes WHERE paciente_id = ?").get(pacienteId) as { comprado_em: string; valido_ate: string };
+  assert.equal(linha.comprado_em, "2026-12-28");
+  const esperado = new Date(Date.UTC(2026, 11, 28 + pacote.validade_dias)).toISOString().slice(0, 10);
+  assert.equal(linha.valido_ate, esperado);
+  assert.equal((await req("POST", `/api/owner/pacientes/${pacienteId}/opt-out`, { nao_receber_whatsapp: true }, outra.auth)).status, 404);
+  assert.equal((await req("POST", `/api/owner/pacientes/${pacienteId}/opt-out`, { nao_receber_whatsapp: true }, loja.auth)).status, 200);
+});
