@@ -818,3 +818,17 @@ test("pacote: o dono aplica o crédito no agendamento que veio da agenda públic
   assert.ok(Number(linha.pacote_paciente_id) > 0);
   assert.equal((await req("POST", `/api/owner/agendamentos/${id}/usar-pacote`, undefined, loja.auth)).status, 400);
 });
+
+test("cadastros: valor negativo é recusado e id de outro consultório dá 404", async () => {
+  const { req, sqlite } = setup();
+  const a = await criarConsultorio(req, "Consultório CRUD A");
+  const b = await criarConsultorio(req, "Consultório CRUD B");
+  assert.equal((await req("POST", "/api/owner/procedimentos", { name: "Grátis?", duration: 30, price: -50 }, a.auth)).status, 400);
+  assert.equal((await req("POST", "/api/owner/dentistas", { name: "Dra. X", comissao_percent: 150 }, a.auth)).status, 400);
+  const procB = (sqlite.prepare("SELECT id FROM procedimentos WHERE tenant_id = ? LIMIT 1").get(b.tenant) as { id: number }).id;
+  assert.equal((await req("PUT", `/api/owner/procedimentos/${procB}`, { name: "Trocado" }, a.auth)).status, 404);
+  assert.equal((await req("DELETE", `/api/owner/procedimentos/${procB}`, undefined, a.auth)).status, 404);
+  const pacB = (sqlite.prepare("SELECT id FROM pacientes WHERE tenant_id = ? LIMIT 1").get(b.tenant) as { id: number } | undefined);
+  if (pacB) assert.equal((await req("PUT", `/api/owner/pacientes/${pacB.id}`, { name: "Trocado" }, a.auth)).status, 404);
+  assert.equal((sqlite.prepare("SELECT COUNT(*) as n FROM procedimentos WHERE id = ? AND name = 'Trocado'").get(procB) as { n: number }).n, 0);
+});

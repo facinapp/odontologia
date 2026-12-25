@@ -283,6 +283,20 @@ ownerRoutes.post("/api/owner/agendamentos/:id/sinal-confirmado", async (c) => {
 
 /* ---------- Cadastros ---------- */
 
+/** Números do cadastro: preço, duração, comissão e pacote nunca negativos (comissão até 100%). */
+function numeroInvalido(body: Record<string, unknown>): string | null {
+  const limites: Record<string, [number, number]> = {
+    price: [0, 1_000_000], duration: [5, 24 * 60], comissao_percent: [0, 100],
+    preco: [0, 1_000_000], sessoes_inclusas: [1, 1000], validade_dias: [1, 3650],
+  };
+  for (const [col, [min, max]] of Object.entries(limites)) {
+    if (body[col] === undefined) continue;
+    const n = Number(body[col]);
+    if (!Number.isFinite(n) || n < min || n > max) return `Valor inválido em ${col}.`;
+  }
+  return null;
+}
+
 function crud(table: string, cols: string[], required: string[], defaults: Record<string, unknown> = {}) {
   const r = new Hono();
   r.get("/", async (c) => {
@@ -302,6 +316,8 @@ function crud(table: string, cols: string[], required: string[], defaults: Recor
         return c.json({ error: `Informe ${col}.` }, 400);
       }
     }
+    const invalido = numeroInvalido(body);
+    if (invalido) return c.json({ error: invalido }, 400);
     const values = cols.map((col) => body[col] ?? defaults[col] ?? null);
     const res = await run(
       `INSERT INTO ${table} (tenant_id, ${cols.join(", ")}) VALUES (?, ${cols.map(() => "?").join(", ")})`,
@@ -316,17 +332,21 @@ function crud(table: string, cols: string[], required: string[], defaults: Recor
     if (!body) return c.json({ error: "Dados inválidos." }, 400);
     const sets = cols.filter((col) => body[col] !== undefined).map((col) => `${col} = ?`);
     if (sets.length === 0) return c.json({ error: "Nada para atualizar." }, 400);
+    const invalido = numeroInvalido(body);
+    if (invalido) return c.json({ error: invalido }, 400);
     const values = cols.filter((col) => body[col] !== undefined).map((col) => body[col]);
-    await run(
+    const res = await run(
       `UPDATE ${table} SET ${sets.join(", ")}, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?`,
       [...values, Number(c.req.param("id")), tenant],
     );
+    if (!res.changes) return c.json({ error: "Não encontrado." }, 404);
     return c.json({ ok: true });
   });
   r.delete("/:id", async (c) => {
     if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
     const tenant = tenantId(c);
-    await run(`DELETE FROM ${table} WHERE id = ? AND tenant_id = ?`, [Number(c.req.param("id")), tenant]);
+    const res = await run(`DELETE FROM ${table} WHERE id = ? AND tenant_id = ?`, [Number(c.req.param("id")), tenant]);
+    if (!res.changes) return c.json({ error: "Não encontrado." }, 404);
     return c.json({ ok: true });
   });
   return r;

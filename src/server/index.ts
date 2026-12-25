@@ -41,7 +41,6 @@ const ABERTO = [
   "/api/auth/login",
   "/api/auth/cadastro",
   "/api/auth/google",
-  "/api/auth/google/cadastro",
   "/api/owner/login",
   "/api/owner/setup",
   "/api/owner/status",
