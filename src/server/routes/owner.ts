@@ -15,11 +15,12 @@ import { get, query, run } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
 import { requireOwner, requireOwnerStrict, setupOwnerPin, loginOwnerPin, ownerHasPin, criarPinDaConta } from "../lib/auth.ts";
 import {
-  LIMITE_CONTA, LIMITE_IP, ipDoPedido, segundosBloqueado, registrarTentativa,
-  limparTentativas, mensagemBloqueio,
+  LIMITE_CONTA, LIMITE_IP, ipDoPedido, tentar, limparTentativas, mensagemBloqueio,
 } from "../core/limite.ts";
 import { getSettings, nomeDaLoja } from "../lib/settings.ts";
-import { createBooking, cancelBooking, concluirConsulta } from "../lib/create-booking.ts";
+import { hojeLocal } from "../lib/fuso.ts";
+import { digitsOnly } from "../../shared/format.ts";
+import { createBooking, cancelBooking, concluirConsulta, usarCreditoDoPacote } from "../lib/create-booking.ts";
 import {
   getBooking, listBookingsForDate, caixaDoDia, resumoDoDia, canTransition,
 } from "../lib/bookings.ts";
@@ -31,7 +32,7 @@ import { PLANO_CONFIG, RECURSOS_PAGOS } from "../lib/plano-config.ts";
 export const ownerRoutes = new Hono();
 
 function todayISO(): string {
-  return new Date().toISOString().slice(0, 10);
+  return hojeLocal();
 }
 
 async function guard(c: Parameters<typeof requireOwner>[0]) {
@@ -68,14 +69,12 @@ ownerRoutes.post("/api/owner/login", async (c) => {
   const tenant = tenantId(c);
   const body = await c.req.json().catch(() => null) as { pin?: string } | null;
   const chaves = [`pin:${tenant}`, `ip:${ipDoPedido(c)}`];
-  const espera = await segundosBloqueado(chaves);
+  // Conta ANTES de conferir, numa instrução só: uma rajada em paralelo não
+  // passa do limite (5 por consultório, 20 por IP; cada bloqueio dobra).
+  const espera = await tentar([[chaves[0], LIMITE_CONTA], [chaves[1], LIMITE_IP]]);
   if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const result = await loginOwnerPin(c, tenant, String(body?.pin ?? ""));
-  if (!result.ok) {
-    await registrarTentativa(chaves[0], LIMITE_CONTA);
-    await registrarTentativa(chaves[1], LIMITE_IP);
-    return c.json({ error: result.error }, 401);
-  }
+  if (!result.ok) return c.json({ error: result.error }, 401);
   await limparTentativas(chaves[0]);
   return c.json({ ok: true, token: result.token, tenant });
 });
@@ -257,6 +256,15 @@ ownerRoutes.patch("/api/owner/agendamentos/:id/status", async (c) => {
   return c.json({ ok: true, booking: updated });
 });
 
+// A agenda pública nunca gasta o pacote (o telefone não prova quem é): o
+// dono aplica o crédito aqui, com o paciente na frente.
+ownerRoutes.post("/api/owner/agendamentos/:id/usar-pacote", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const result = await usarCreditoDoPacote(tenantId(c), Number(c.req.param("id")));
+  if (!result.ok) return c.json({ error: result.error }, result.error === "Agendamento não encontrado." ? 404 : 400);
+  return c.json({ ok: true });
+});
+
 ownerRoutes.post("/api/owner/agendamentos/:id/sinal-confirmado", async (c) => {
   if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
   const tenant = tenantId(c);
@@ -376,7 +384,7 @@ ownerRoutes.post("/api/owner/pacientes", async (c) => {
   const numero = await nextPacienteNumero(tenant);
   const res = await run(
     "INSERT INTO pacientes (tenant_id, numero, name, email, phone, alergias, observacoes) VALUES (?, ?, ?, ?, ?, ?, ?)",
-    [tenant, numero, body.name.trim(), (body.email ?? "").trim(), body.phone.trim(),
+    [tenant, numero, body.name.trim(), (body.email ?? "").trim(), digitsOnly(body.phone),
      (body.alergias ?? "").trim(), (body.observacoes ?? "").trim()],
   );
   return c.json({ ok: true, id: Number(res.lastInsertRowid), numero }, 201);
@@ -390,11 +398,15 @@ ownerRoutes.put("/api/owner/pacientes/:id", async (c) => {
   const cols = ["name", "email", "phone", "alergias", "observacoes", "nao_receber_whatsapp"];
   const sets = cols.filter((col) => body[col] !== undefined).map((col) => `${col} = ?`);
   if (sets.length === 0) return c.json({ error: "Nada para atualizar." }, 400);
-  const values = cols.filter((col) => body[col] !== undefined).map((col) => body[col]);
-  await run(
+  // Telefone só com dígitos, como a agenda pública procura: senão o mesmo
+  // paciente vira dois cadastros (prontuário num, agenda no outro).
+  const values = cols.filter((col) => body[col] !== undefined)
+    .map((col) => (col === "phone" ? digitsOnly(String(body[col] ?? "")) : body[col]));
+  const res = await run(
     `UPDATE pacientes SET ${sets.join(", ")}, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?`,
     [...values, Number(c.req.param("id")), tenant],
   );
+  if (!res.changes) return c.json({ error: "Paciente não encontrado." }, 404);
   return c.json({ ok: true });
 });
 

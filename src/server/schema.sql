@@ -23,6 +23,9 @@ CREATE TABLE IF NOT EXISTS tenants (
   whatsapp TEXT NOT NULL DEFAULT '',
   -- Troca de endereço: uma vez só, antes do plano pago.
   slug_trocado_em TEXT NOT NULL DEFAULT '',
+  -- Conta no thelinkpays: id aleatório criado no cadastro, que não muda na
+  -- troca de endereço (consultórios antigos: o próprio tenant_id).
+  conta_id TEXT NOT NULL DEFAULT '',
   created_at TEXT DEFAULT (datetime('now'))
 );
 CREATE TABLE IF NOT EXISTS tenant_contas (
@@ -163,6 +166,9 @@ CREATE TABLE IF NOT EXISTS agendamentos (
   sinal_valor REAL NOT NULL DEFAULT 0,
   sinal_status TEXT NOT NULL DEFAULT '',
   sinal_pix TEXT DEFAULT '',
+  -- Pacote (pacotes_pacientes.id) que pagou a consulta, para o estorno
+  -- voltar ao mesmo pacote no cancelamento.
+  pacote_paciente_id INTEGER NOT NULL DEFAULT 0,
   retorno_de_id INTEGER NOT NULL DEFAULT 0,
   created_at TEXT DEFAULT (datetime('now')),
   updated_at TEXT DEFAULT (datetime('now'))
@@ -171,6 +177,10 @@ CREATE INDEX IF NOT EXISTS idx_agendamentos_tenant ON agendamentos(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_agendamentos_tenant_date ON agendamentos(tenant_id, scheduled_date);
 CREATE INDEX IF NOT EXISTS idx_agendamentos_tenant_dentista_date ON agendamentos(tenant_id, dentista_id, scheduled_date);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_agendamentos_tenant_identifier ON agendamentos(tenant_id, identifier);
+-- Dois pedidos ao mesmo tempo para o mesmo início com o mesmo dentista: o
+-- segundo bate aqui (a conferência de conflito é SELECT e depois INSERT).
+CREATE UNIQUE INDEX IF NOT EXISTS idx_agendamentos_horario_unico ON agendamentos(tenant_id, dentista_id, scheduled_date, start_time)
+  WHERE status IN ('agendado', 'confirmado', 'concluido');
 CREATE TABLE IF NOT EXISTS prontuario (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   tenant_id TEXT NOT NULL DEFAULT 'default',

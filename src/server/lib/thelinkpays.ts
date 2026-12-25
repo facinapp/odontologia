@@ -1,7 +1,11 @@
 /**
  * Ligação com o thelinkpays: é lá que o plano pago deste app é vendido.
  *
- *  - A conta (account) no thelinkpays é o `tenant_id`. Nunca o e-mail.
+ *  - A conta (account) no thelinkpays é `tenants.conta_id` (core/cobranca.ts
+ *    `contaDoTenant`): um id aleatório criado no cadastro, que não muda na
+ *    troca de endereço. Consultórios antigos usam o próprio tenant_id (a
+ *    migração 005 grava). Nunca o e-mail. Assim, quem cadastra o endereço
+ *    antigo de um consultório que trocou não herda a assinatura dele.
  *  - Quem decide o que o grátis libera continua sendo o plano local
  *    (tabela tenant_plano). Este arquivo só sincroniza a linha do tenant:
  *      pago no thelinkpays  -> plano 'pago', origem 'thelinkpays';
@@ -16,6 +20,7 @@
  */
 import { get, run } from "../db.ts";
 import { createThelinkpays, type Thelinkpays, type ThelinkpaysPlan } from "../core/thelinkpays-sdk.ts";
+import { contaDoTenant } from "../core/cobranca.ts";
 
 const TABELA = "tenant_plano";
 
@@ -45,7 +50,7 @@ export function thelinkpaysLigado(): boolean {
 export async function planoThelinkpays(tenant: string): Promise<ThelinkpaysPlan | null> {
   if (!cliente) return null;
   try {
-    return await cliente.plan(tenant);
+    return await cliente.plan(await contaDoTenant(tenant));
   } catch (err) {
     const e = err as { status?: number; code?: string; message?: string };
     console.error("thelinkpays: plano indisponível", e.status ?? 0, e.code ?? "", e.message ?? "");
@@ -74,7 +79,7 @@ async function linhaLocal(tenant: string): Promise<{ plano: string; origem: stri
  * `atualizar` ignora a resposta guardada (volta do pagamento).
  */
 export async function sincronizarPlano(tenant: string, atualizar = false): Promise<SincronizacaoPlano> {
-  if (atualizar) cliente?.refresh(tenant);
+  if (atualizar && cliente) cliente.refresh(await contaDoTenant(tenant));
   const remoto = await planoThelinkpays(tenant);
   try {
     if (remoto?.plan === "paid") {
@@ -106,5 +111,5 @@ export async function sincronizarPlano(tenant: string, atualizar = false): Promi
 /** Link de uso único (30 min) para o tenant assinar o plano pago. */
 export async function linkDeUpgrade(tenant: string, returnUrl: string): Promise<string | null> {
   if (!cliente) return null;
-  return cliente.upgradeUrl(tenant, returnUrl);
+  return cliente.upgradeUrl(await contaDoTenant(tenant), returnUrl);
 }

@@ -6,22 +6,51 @@
  * do host. Nada aqui toca dado do dono.
  *
  * Dado clínico (prontuário, alergias, observações), telefone, nome e
- * valores do paciente NUNCA saem por aqui: quem sabe o telefone e o código
+ * valores do paciente NUNCA saem por aqui: quem sabe o telefone E o código
  * vê só data, hora, procedimento, dentista e status (`agendamentoPublico`).
+ * Não existe lista de consultas só pelo telefone.
+ *
+ * Limites (core/limite.ts): agendar, 10 por hora por IP e consultório
+ * (`pub:<tenant>:<ip>`); consultar, cancelar e remarcar, 10 em 15 min por IP
+ * (`consulta:<ip>`). Sem teto por consultório: um teto assim deixaria
+ * qualquer um travar a agenda de um consultório de fora.
+ *
+ * Consultório que não existe (sem linha em `tenants` e não é o piloto
+ * `default`): 404 antes de ler plano ou gravar qualquer coisa.
  */
 import { Hono } from "hono";
 import { get, query, run } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
 import { getSettings, horarioDoDia, isFolga, nomeDaLoja, pixDaLoja } from "../lib/settings.ts";
 import { createBooking, cancelBooking, isPastDateTime } from "../lib/create-booking.ts";
-import { getBookingByIdentifier, dentistaOcupado, listBookingsForPaciente, type BookingRow } from "../lib/bookings.ts";
+import { getBookingByIdentifier, dentistaOcupado, type BookingRow } from "../lib/bookings.ts";
 import { carregarAgendamentoFila, gerarFilaParaAgendamento, limparFilaPendente } from "../lib/lembretes.ts";
 import { digitsOnly, isValidPhoneBR, isValidDateBR, isValidTimeBR, minutesToTime } from "../../shared/format.ts";
 import { ensureSeeded } from "../seed.ts";
 import { situacaoPlano, MSG_PAUSADO_PUBLICO } from "../lib/plano.ts";
 import { PLANO_CONFIG } from "../lib/plano-config.ts";
+import { DEFAULT_TENANT } from "../lib/tenancy.ts";
+import { instanteLocal } from "../lib/fuso.ts";
+import { LIMITE_PUBLICO, LIMITE_CONSULTA, ipDoPedido, tentar, mensagemBloqueio } from "../core/limite.ts";
 
 export const publicRoutes = new Hono();
+
+/** O consultório existe? O piloto `default` sempre; os outros, com linha em `tenants`. */
+export async function consultorioExiste(tenant: string): Promise<boolean> {
+  if (tenant === DEFAULT_TENANT) return true;
+  const row = await get<{ x: number }>("SELECT 1 AS x FROM tenants WHERE tenant_id = ?", [tenant]).catch(() => null);
+  return !!row;
+}
+
+publicRoutes.use("/api/public/*", async (c, next) => {
+  if (!(await consultorioExiste(tenantId(c)))) return c.json({ error: "Consultório não encontrado." }, 404);
+  await next();
+});
+
+/** Consultar, cancelar ou remarcar: 10 em 15 min por IP. 0 = pode seguir. */
+async function limiteConsulta(c: Parameters<typeof ipDoPedido>[0]): Promise<number> {
+  return tentar([[`consulta:${ipDoPedido(c)}`, LIMITE_CONSULTA]]);
+}
 
 /** O que uma rota aberta pode mostrar de um agendamento: data, hora,
  * procedimento, dentista, status e o código. Nada de prontuário,
@@ -156,7 +185,7 @@ publicRoutes.get("/api/public/disponibilidade", async (c) => {
     ocupadosPorDentista.set(row.dentista_id, list);
   }
 
-  const now = new Date();
+  const agora = Date.now();
   const antecedenciaMs = settings.antecedencia_minima_min * 60 * 1000;
   const inicioMin = Number(dia.inicio.slice(0, 2)) * 60 + Number(dia.inicio.slice(3, 5));
   const fimMin = Number(dia.fim.slice(0, 2)) * 60 + Number(dia.fim.slice(3, 5));
@@ -165,10 +194,7 @@ publicRoutes.get("/api/public/disponibilidade", async (c) => {
   for (let start = inicioMin; start + procedimento.duration <= fimMin; start += passo) {
     const hora = minutesToTime(start);
     const fimHora = minutesToTime(start + procedimento.duration);
-    const [y, m, d] = data.split("-").map(Number);
-    const [hh, mm] = hora.split(":").map(Number);
-    const slot = new Date(y, m - 1, d, hh, mm, 0, 0);
-    if (slot.getTime() - now.getTime() < antecedenciaMs) continue;
+    if (instanteLocal(data, hora) - agora < antecedenciaMs) continue;
     const livres: Array<{ id: number; name: string }> = [];
     for (const dent of dentistas) {
       if (folgasPorDentista.get(dent.id)?.has(weekday)) continue;
@@ -191,6 +217,8 @@ publicRoutes.post("/api/public/agendamentos", async (c) => {
     termo_aceito?: boolean;
   } | null;
   if (!body) return c.json({ error: "Dados inválidos." }, 400);
+  const espera = await tentar([[`pub:${tenant}:${ipDoPedido(c)}`, LIMITE_PUBLICO]]);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const plano = await situacaoPlano(tenant);
   if (!plano.pode_criar_consulta) {
     return c.json({ error: MSG_PAUSADO_PUBLICO, codigo: "agenda_cheia" }, 409);
@@ -253,22 +281,30 @@ publicRoutes.post("/api/public/agendamentos", async (c) => {
   }, 201);
 });
 
+/**
+ * Consulta de UM agendamento: exige o código E o telefone (os dois). Não há
+ * lista por telefone: quem sabe só o telefone de alguém não descobre que ele
+ * é paciente, nem o procedimento, nem as datas.
+ */
 publicRoutes.get("/api/public/meus-agendamentos", async (c) => {
   await ensureSeeded();
   const tenant = tenantId(c);
+  const espera = await limiteConsulta(c);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const telefone = digitsOnly(c.req.query("telefone") ?? "");
+  const codigo = String(c.req.query("codigo") ?? "").trim().toUpperCase();
   if (!isValidPhoneBR(telefone)) return c.json({ error: "Informe o telefone com DDD." }, 400);
-  const paciente = await get<{ id: number }>(
-    "SELECT id FROM pacientes WHERE tenant_id = ? AND phone = ?", [tenant, telefone],
-  );
-  if (!paciente) return c.json({ agendamentos: [] });
-  const rows = await listBookingsForPaciente(tenant, paciente.id);
-  return c.json({ agendamentos: rows.map(agendamentoPublico) });
+  if (!codigo) return c.json({ error: "Informe o código do agendamento, que aparece na confirmação." }, 400);
+  const booking = await getBookingByIdentifier(tenant, codigo);
+  if (!booking || booking.paciente_phone !== telefone) return c.json({ agendamentos: [] });
+  return c.json({ agendamentos: [agendamentoPublico(booking)] });
 });
 
 publicRoutes.post("/api/public/agendamentos/:id/cancelar", async (c) => {
   await ensureSeeded();
   const tenant = tenantId(c);
+  const espera = await limiteConsulta(c);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const identifier = c.req.param("id");
   const body = await c.req.json().catch(() => null) as { telefone?: string } | null;
   const telefone = digitsOnly(body?.telefone ?? "");
@@ -287,6 +323,8 @@ publicRoutes.post("/api/public/agendamentos/:id/cancelar", async (c) => {
 publicRoutes.post("/api/public/agendamentos/:id/remarcar", async (c) => {
   await ensureSeeded();
   const tenant = tenantId(c);
+  const espera = await limiteConsulta(c);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const identifier = c.req.param("id");
   const body = await c.req.json().catch(() => null) as {
     telefone?: string; data?: string; hora?: string; dentista_id?: number;
@@ -316,6 +354,9 @@ publicRoutes.post("/api/public/agendamentos/:id/remarcar", async (c) => {
   );
   if (!procedimento) return c.json({ error: "Procedimento não encontrado." }, 404);
   const settings = await getSettings(tenant);
+  if (instanteLocal(String(body!.data), String(body!.hora)) - Date.now() < settings.antecedencia_minima_min * 60 * 1000) {
+    return c.json({ error: `Remarque com pelo menos ${settings.antecedencia_minima_min} min de antecedência.` }, 400);
+  }
   const dia = horarioDoDia(settings, String(body!.data));
   if (!dia) return c.json({ error: "O consultório não abre neste dia." }, 400);
   const hora = String(body!.hora ?? "");

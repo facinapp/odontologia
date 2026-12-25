@@ -83,14 +83,14 @@ test("fluxo: /p/<slug> agenda, lista e cancela só no tenant certo", async () =>
   const identifier = booked.body.identifier as string;
 
   const meus = await req(
-    `/api/public/meus-agendamentos?telefone=(81)%2097777-6666&tenant=${tenant}`,
+    `/api/public/meus-agendamentos?telefone=(81)%2097777-6666&codigo=${identifier}&tenant=${tenant}`,
   );
   assert.equal(meus.body.agendamentos.length, 1);
   assert.equal(meus.body.agendamentos[0].identifier, identifier);
 
   // Default não vê a consulta do tenant.
   const defaultMeus = await req(
-    `/api/public/meus-agendamentos?telefone=(81)%2097777-6666`,
+    `/api/public/meus-agendamentos?telefone=(81)%2097777-6666&codigo=${identifier}`,
   );
   assert.equal(defaultMeus.body.agendamentos.length, 0);
 
@@ -101,7 +101,7 @@ test("fluxo: /p/<slug> agenda, lista e cancela só no tenant certo", async () =>
   assert.equal(cancel.res.status, 200, JSON.stringify(cancel.body));
 
   const depois = await req(
-    `/api/public/meus-agendamentos?telefone=(81)%2097777-6666&tenant=${tenant}`,
+    `/api/public/meus-agendamentos?telefone=(81)%2097777-6666&codigo=${identifier}&tenant=${tenant}`,
   );
   assert.equal(depois.body.agendamentos[0].status, "cancelado");
 });

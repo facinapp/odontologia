@@ -85,7 +85,7 @@ test("fase3: trocar o slug move o tenant sem perder os dados", async () => {
   }, { ...auth(token), "x-facin-tenant": tenant });
   assert.equal(slug.res.status, 200);
   assert.equal(slug.body.tenant, "sorriso-flor");
-  const meus = await req("/api/public/meus-agendamentos?telefone=(81) 99999-1111&tenant=sorriso-flor");
+  const meus = await req("/api/public/meus-agendamentos?telefone=(81) 99999-1111&codigo=AGD-1&tenant=sorriso-flor");
   assert.equal(meus.body.agendamentos.length, 1);
   assert.equal(meus.body.agendamentos[0].identifier, "AGD-1");
   const stale = await req("/api/auth/slug", {
@@ -123,16 +123,28 @@ test("fase3: pacote dá crédito — agendamento com pacote custa R$ 0 e gasta 1
     body: JSON.stringify({ pacote_id: 1, forma_pagamento: "pix" }),
   });
   assert.equal(compra.res.status, 201);
-  const comPacote = await req("/api/public/agendamentos", {
+  // Pela agenda pública o telefone não prova quem é: nunca gasta o pacote.
+  const publico = await req("/api/public/agendamentos", {
     method: "POST",
     body: JSON.stringify({
       nome: "Paciente Pacote", telefone: "(81) 99999-2222", procedimento_id: 1, dentista_id: 1,
-      data: date, hora: "09:00", termo_aceito: true,
+      data: date, hora: "10:00", termo_aceito: true,
+    }),
+  });
+  assert.equal(publico.res.status, 201);
+  assert.equal(publico.body.credito_origem, "avulso");
+  assert.equal((await req(`/api/owner/pacientes/${pacienteId}/pacotes`)).body.pacotes[0].creditos_restantes, 3);
+  // O dono marca pelo painel: aí o crédito do pacote paga.
+  const comPacote = await req("/api/owner/agendamentos", {
+    method: "POST",
+    body: JSON.stringify({
+      nome: "Paciente Pacote", telefone: "(81) 99999-2222", procedimento_id: 1, dentista_id: 1,
+      data: date, hora: "09:00",
     }),
   });
   assert.equal(comPacote.res.status, 201);
-  assert.equal(comPacote.body.credito_origem, "pacote");
-  assert.equal(comPacote.body.total, 0);
+  assert.equal(linhaAgendamento(sqlite, comPacote.body.identifier).credito_origem, "pacote");
+  assert.equal(linhaAgendamento(sqlite, comPacote.body.identifier).total, 0);
   const pacotes = await req(`/api/owner/pacientes/${pacienteId}/pacotes`);
   assert.equal(pacotes.body.pacotes[0].creditos_restantes, 2);
   const cancel = await req(`/api/owner/agendamentos/${linhaAgendamento(sqlite, comPacote.body.identifier).id}/status`, {
