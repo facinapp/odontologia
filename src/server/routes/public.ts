@@ -4,37 +4,95 @@
  * Tudo aqui é público por natureza: procedimentos, dentistas, horários,
  * pacotes e o agendamento em si. O tenant vem de `?tenant=` (vitrine) ou
  * do host. Nada aqui toca dado do dono.
+ *
+ * Dado clínico (prontuário, alergias, observações), telefone, nome e
+ * valores do paciente NUNCA saem por aqui: quem sabe o telefone E o código
+ * vê só data, hora, procedimento, dentista e status (`agendamentoPublico`).
+ * Não existe lista de consultas só pelo telefone.
+ *
+ * Limites (core/limite.ts, sem bloqueio que dobra): agendar, LIMITE_PUBLICO
+ * por IP e consultório (`pub:<tenant>:<ip>`), contado só depois de validar o
+ * pedido (erro de formulário ou horário ocupado não pesa); consultar,
+ * cancelar e remarcar, LIMITE_CONSULTA por IP e consultório
+ * (`consulta:<tenant>:<ip>`). Sem teto por consultório: um teto assim
+ * deixaria qualquer um travar a agenda de um consultório de fora.
+ *
+ * Código do agendamento: só o formato novo, com final aleatório
+ * (`AGD-N-XXXXXX`, lib/identifiers.ts). Um código antigo (`AGD-N`) era
+ * adivinhável a partir do próprio: a agenda pública manda falar com o
+ * consultório, que continua vendo e mexendo nele no painel.
+ *
+ * Consultório que não existe (sem linha em `tenants` e não é o piloto
+ * `default`): 404 antes de ler plano ou gravar qualquer coisa.
  */
 import { Hono } from "hono";
 import { get, query, run } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
-import { getSettings, horarioDoDia, isFolga } from "../lib/settings.ts";
-import { createBooking, cancelBooking } from "../lib/create-booking.ts";
-import { getBookingByIdentifier, dentistaOcupado, listBookingsForPaciente } from "../lib/bookings.ts";
+import { getSettings, horarioDoDia, isFolga, nomeDaLoja, pixDaLoja } from "../lib/settings.ts";
+import { createBooking, cancelBooking, isPastDateTime } from "../lib/create-booking.ts";
+import { getBookingByIdentifier, dentistaOcupado, type BookingRow } from "../lib/bookings.ts";
 import { carregarAgendamentoFila, gerarFilaParaAgendamento, limparFilaPendente } from "../lib/lembretes.ts";
-import { digitsOnly, isValidPhoneBR, isValidDateBR, minutesToTime } from "../../shared/format.ts";
+import { digitsOnly, isValidPhoneBR, isValidDateBR, isValidTimeBR, minutesToTime } from "../../shared/format.ts";
 import { ensureSeeded } from "../seed.ts";
 import { situacaoPlano, MSG_PAUSADO_PUBLICO } from "../lib/plano.ts";
 import { PLANO_CONFIG } from "../lib/plano-config.ts";
+import { DEFAULT_TENANT } from "../lib/tenancy.ts";
+import { instanteLocal } from "../lib/fuso.ts";
+import { LIMITE_PUBLICO, LIMITE_CONSULTA, ipDoPedido, tentar, mensagemBloqueio } from "../core/limite.ts";
+import { codigoPublicoValido } from "../lib/identifiers.ts";
 
 export const publicRoutes = new Hono();
 
-const SHOP_DEFAULT = "Odontologia Piloto";
+/** O consultório existe? O piloto `default` sempre; os outros, com linha em `tenants`. */
+export async function consultorioExiste(tenant: string): Promise<boolean> {
+  if (tenant === DEFAULT_TENANT) return true;
+  const row = await get<{ x: number }>("SELECT 1 AS x FROM tenants WHERE tenant_id = ?", [tenant]).catch(() => null);
+  return !!row;
+}
+
+publicRoutes.use("/api/public/*", async (c, next) => {
+  if (!(await consultorioExiste(tenantId(c)))) return c.json({ error: "Consultório não encontrado." }, 404);
+  await next();
+});
+
+/** Consultar, cancelar ou remarcar: LIMITE_CONSULTA por IP e consultório. 0 = pode seguir. */
+async function limiteConsulta(c: Parameters<typeof ipDoPedido>[0], tenant: string): Promise<number> {
+  return tentar([[`consulta:${tenant}:${ipDoPedido(c)}`, LIMITE_CONSULTA]]);
+}
+
+export const MSG_CODIGO_ANTIGO =
+  "Este código é do formato antigo. Para ver, cancelar ou remarcar esta consulta, fale com o consultório.";
+
+/** O que uma rota aberta pode mostrar de um agendamento: data, hora,
+ * procedimento, dentista, status e o código. Nada de prontuário,
+ * observações, telefone, nome ou valores do paciente. */
+export function agendamentoPublico(b: BookingRow | null) {
+  if (!b) return null;
+  return {
+    identifier: String(b.identifier ?? ""),
+    scheduled_date: String(b.scheduled_date ?? ""),
+    start_time: String(b.start_time ?? ""),
+    end_time: String(b.end_time ?? ""),
+    status: String(b.status ?? ""),
+    procedimento_name: String(b.procedimento_name ?? ""),
+    dentista_name: String(b.dentista_name ?? ""),
+  };
+}
 
 publicRoutes.get("/api/public/loja", async (c) => {
   await ensureSeeded();
   const tenant = tenantId(c);
   const settings = await getSettings(tenant);
-  const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || SHOP_DEFAULT;
+  const shopName = await nomeDaLoja(tenant, settings, c.env as Record<string, unknown> | undefined);
   const plano = await situacaoPlano(tenant);
   return c.json({
     tenant,
-    nome: settings.nome || shopName,
+    nome: shopName,
     whatsapp: settings.whatsapp,
     endereco: settings.endereco,
     horarios: settings.horarios,
     pix: {
-      configurado: Boolean(c.env?.FACIN_PIX_CHAVE && c.env?.FACIN_PIX_NOME && c.env?.FACIN_PIX_CIDADE),
+      configurado: pixDaLoja(settings, tenant, c.env as Record<string, unknown> | undefined, shopName) !== null,
     },
     marca_facin: plano.marca_facin,
     marca_atribuicao: plano.marca_facin ? PLANO_CONFIG.marcaAtribuicao : "",
@@ -138,7 +196,7 @@ publicRoutes.get("/api/public/disponibilidade", async (c) => {
     ocupadosPorDentista.set(row.dentista_id, list);
   }
 
-  const now = new Date();
+  const agora = Date.now();
   const antecedenciaMs = settings.antecedencia_minima_min * 60 * 1000;
   const inicioMin = Number(dia.inicio.slice(0, 2)) * 60 + Number(dia.inicio.slice(3, 5));
   const fimMin = Number(dia.fim.slice(0, 2)) * 60 + Number(dia.fim.slice(3, 5));
@@ -147,10 +205,7 @@ publicRoutes.get("/api/public/disponibilidade", async (c) => {
   for (let start = inicioMin; start + procedimento.duration <= fimMin; start += passo) {
     const hora = minutesToTime(start);
     const fimHora = minutesToTime(start + procedimento.duration);
-    const [y, m, d] = data.split("-").map(Number);
-    const [hh, mm] = hora.split(":").map(Number);
-    const slot = new Date(y, m - 1, d, hh, mm, 0, 0);
-    if (slot.getTime() - now.getTime() < antecedenciaMs) continue;
+    if (instanteLocal(data, hora) - agora < antecedenciaMs) continue;
     const livres: Array<{ id: number; name: string }> = [];
     for (const dent of dentistas) {
       if (folgasPorDentista.get(dent.id)?.has(weekday)) continue;
@@ -214,12 +269,14 @@ publicRoutes.post("/api/public/agendamentos", async (c) => {
       observacoes: body.observacoes ?? "",
       termoAceito: body.termo_aceito === true,
       origem: "agendamento_publico",
+      limite: () => tentar([[`pub:${tenant}:${ipDoPedido(c)}`, LIMITE_PUBLICO]]),
     },
     (c.env ?? {}) as Record<string, unknown>,
   );
+  if (result.espera) return c.json({ error: mensagemBloqueio(result.espera) }, 429);
   if (!result.ok) return c.json({ error: result.error }, 400);
   const settings = await getSettings(tenant);
-  const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || SHOP_DEFAULT;
+  const shopName = await nomeDaLoja(tenant, settings, c.env as Record<string, unknown> | undefined);
   const apt = await carregarAgendamentoFila(tenant, result.bookingId!);
   if (apt) await gerarFilaParaAgendamento(tenant, shopName, apt, settings.lembrete_janelas);
   const booking = await getBookingByIdentifier(tenant, result.identifier!);
@@ -231,30 +288,40 @@ publicRoutes.post("/api/public/agendamentos", async (c) => {
     sinal_valor: result.sinalValor,
     sinal_pix: result.sinalPix ?? "",
     pix_payload: result.pixPayload ?? "",
-    booking,
+    booking: agendamentoPublico(booking),
   }, 201);
 });
 
+/**
+ * Consulta de UM agendamento: exige o código E o telefone (os dois). Não há
+ * lista por telefone: quem sabe só o telefone de alguém não descobre que ele
+ * é paciente, nem o procedimento, nem as datas.
+ */
 publicRoutes.get("/api/public/meus-agendamentos", async (c) => {
   await ensureSeeded();
   const tenant = tenantId(c);
+  const espera = await limiteConsulta(c, tenant);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const telefone = digitsOnly(c.req.query("telefone") ?? "");
+  const codigo = String(c.req.query("codigo") ?? "").trim().toUpperCase();
   if (!isValidPhoneBR(telefone)) return c.json({ error: "Informe o telefone com DDD." }, 400);
-  const paciente = await get<{ id: number }>(
-    "SELECT id FROM pacientes WHERE tenant_id = ? AND phone = ?", [tenant, telefone],
-  );
-  if (!paciente) return c.json({ agendamentos: [] });
-  const rows = await listBookingsForPaciente(tenant, paciente.id);
-  return c.json({ agendamentos: rows });
+  if (!codigo) return c.json({ error: "Informe o código do agendamento, que aparece na confirmação." }, 400);
+  if (!codigoPublicoValido(codigo)) return c.json({ error: MSG_CODIGO_ANTIGO, codigo: "codigo_antigo" }, 400);
+  const booking = await getBookingByIdentifier(tenant, codigo);
+  if (!booking || booking.paciente_phone !== telefone) return c.json({ agendamentos: [] });
+  return c.json({ agendamentos: [agendamentoPublico(booking)] });
 });
 
 publicRoutes.post("/api/public/agendamentos/:id/cancelar", async (c) => {
   await ensureSeeded();
   const tenant = tenantId(c);
-  const identifier = c.req.param("id");
+  const espera = await limiteConsulta(c, tenant);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
+  const identifier = String(c.req.param("id") ?? "").trim().toUpperCase();
   const body = await c.req.json().catch(() => null) as { telefone?: string } | null;
   const telefone = digitsOnly(body?.telefone ?? "");
   if (!isValidPhoneBR(telefone)) return c.json({ error: "Informe o telefone com DDD." }, 400);
+  if (!codigoPublicoValido(identifier)) return c.json({ error: MSG_CODIGO_ANTIGO, codigo: "codigo_antigo" }, 400);
   const booking = await getBookingByIdentifier(tenant, identifier);
   if (!booking || booking.paciente_phone !== telefone) {
     return c.json({ error: "Agendamento não encontrado." }, 404);
@@ -262,19 +329,24 @@ publicRoutes.post("/api/public/agendamentos/:id/cancelar", async (c) => {
   if (booking.status === "concluido" || booking.status === "cancelado") {
     return c.json({ error: "Este agendamento não pode ser cancelado." }, 400);
   }
-  await cancelBooking(tenant, booking.id);
+  if (!(await cancelBooking(tenant, booking.id))) {
+    return c.json({ error: "Este agendamento não pode ser cancelado." }, 400);
+  }
   return c.json({ ok: true });
 });
 
 publicRoutes.post("/api/public/agendamentos/:id/remarcar", async (c) => {
   await ensureSeeded();
   const tenant = tenantId(c);
-  const identifier = c.req.param("id");
+  const espera = await limiteConsulta(c, tenant);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
+  const identifier = String(c.req.param("id") ?? "").trim().toUpperCase();
   const body = await c.req.json().catch(() => null) as {
     telefone?: string; data?: string; hora?: string; dentista_id?: number;
   } | null;
   const telefone = digitsOnly(body?.telefone ?? "");
   if (!isValidPhoneBR(telefone)) return c.json({ error: "Informe o telefone com DDD." }, 400);
+  if (!codigoPublicoValido(identifier)) return c.json({ error: MSG_CODIGO_ANTIGO, codigo: "codigo_antigo" }, 400);
   if (!isValidDateBR(String(body?.data ?? ""))) return c.json({ error: "Data inválida." }, 400);
   const booking = await getBookingByIdentifier(tenant, identifier);
   if (!booking || booking.paciente_phone !== telefone) {
@@ -284,11 +356,23 @@ publicRoutes.post("/api/public/agendamentos/:id/remarcar", async (c) => {
     return c.json({ error: "Este agendamento não pode ser remarcado." }, 400);
   }
   const dentistaId = Number(body?.dentista_id ?? booking.dentista_id);
+  // O dentista do corpo tem de ser deste consultório.
+  const dentista = await get<{ id: number }>(
+    "SELECT id FROM dentistas WHERE id = ? AND tenant_id = ?", [dentistaId, tenant],
+  );
+  if (!dentista) return c.json({ error: "Dentista não encontrado." }, 400);
+  if (!isValidTimeBR(String(body?.hora ?? ""))) return c.json({ error: "Hora inválida." }, 400);
+  if (isPastDateTime(String(body!.data), String(body!.hora), new Date())) {
+    return c.json({ error: "Escolha um horário no futuro." }, 400);
+  }
   const procedimento = await get<{ duration: number }>(
     "SELECT duration FROM procedimentos WHERE id = ? AND tenant_id = ?", [booking.procedimento_id, tenant],
   );
   if (!procedimento) return c.json({ error: "Procedimento não encontrado." }, 404);
   const settings = await getSettings(tenant);
+  if (instanteLocal(String(body!.data), String(body!.hora)) - Date.now() < settings.antecedencia_minima_min * 60 * 1000) {
+    return c.json({ error: `Remarque com pelo menos ${settings.antecedencia_minima_min} min de antecedência.` }, 400);
+  }
   const dia = horarioDoDia(settings, String(body!.data));
   if (!dia) return c.json({ error: "O consultório não abre neste dia." }, 400);
   const hora = String(body!.hora ?? "");
@@ -301,22 +385,40 @@ publicRoutes.post("/api/public/agendamentos/:id/remarcar", async (c) => {
   if (await dentistaOcupado(tenant, dentistaId, String(body!.data), hora, fimHora, booking.id)) {
     return c.json({ error: "Este horário invade outra consulta do dentista." }, 409);
   }
-  await run(
-    "UPDATE agendamentos SET scheduled_date = ?, start_time = ?, end_time = ?, dentista_id = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
-    [String(body!.data), hora, fimHora, dentistaId, booking.id, tenant],
-  );
+  // Grava só se ainda está ativo e nenhuma outra consulta ativa do dentista
+  // invade o horário, na mesma instrução: dois "remarcar" em paralelo para
+  // o mesmo horário davam 500 (índice único) ou passavam os dois.
+  let mudou;
+  try {
+    mudou = await run(
+      `UPDATE agendamentos SET scheduled_date = ?, start_time = ?, end_time = ?, dentista_id = ?, updated_at = datetime('now')
+       WHERE id = ? AND tenant_id = ? AND status IN ('agendado', 'confirmado')
+         AND NOT EXISTS (
+           SELECT 1 FROM agendamentos o WHERE o.tenant_id = ? AND o.dentista_id = ? AND o.scheduled_date = ?
+             AND o.status IN ('agendado', 'confirmado', 'concluido') AND o.start_time < ? AND o.end_time > ? AND o.id != ?
+         )`,
+      [String(body!.data), hora, fimHora, dentistaId, booking.id, tenant,
+       tenant, dentistaId, String(body!.data), fimHora, hora, booking.id],
+    );
+  } catch (err) {
+    if (/UNIQUE/i.test(String((err as Error)?.message ?? ""))) {
+      return c.json({ error: "Este horário invade outra consulta do dentista." }, 409);
+    }
+    throw err;
+  }
+  if (!mudou.changes) return c.json({ error: "Este horário invade outra consulta do dentista." }, 409);
   await limparFilaPendente(tenant, booking.id);
   const apt = await carregarAgendamentoFila(tenant, booking.id);
   if (apt) {
     await gerarFilaParaAgendamento(
       tenant,
-      (c.env?.FACIN_SHOP_NAME as string) || settings.nome || SHOP_DEFAULT,
+      await nomeDaLoja(tenant, settings, c.env as Record<string, unknown> | undefined),
       apt,
       settings.lembrete_janelas,
     );
   }
   const updated = await getBookingByIdentifier(tenant, identifier);
-  return c.json({ ok: true, booking: updated });
+  return c.json({ ok: true, booking: agendamentoPublico(updated) });
 });
 
 publicRoutes.get("/api/public/auth-config", async (c) => {
@@ -327,7 +429,7 @@ publicRoutes.get("/api/public/auth-config", async (c) => {
     google: true,
     emailSenha: true,
     pin: true,
-    shopName: settings.nome || (c.env?.FACIN_SHOP_NAME as string) || SHOP_DEFAULT,
+    shopName: await nomeDaLoja(tenant, settings, c.env as Record<string, unknown> | undefined),
   });
 });
 

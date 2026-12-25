@@ -28,10 +28,10 @@ const PROCEDIMENTOS: ReadonlyArray<readonly [number, string, string, number, num
 
 /** [id, numero, name, email, phone, alergias, observacoes] */
 const PACIENTES: ReadonlyArray<readonly [number, number, string, string, string, string, string]> = [
-  [1, 1, "Ana Souza", "", "(81) 99911-2233", "Penicilina", "Prefere manhã"],
-  [2, 2, "Bruno Almeida", "", "(81) 98822-3344", "", ""],
-  [3, 3, "Carla Mendes", "", "(81) 97733-4455", "Látex", "Usa aparelho"],
-  [4, 4, "Diego Ferreira", "", "(81) 96644-5566", "", ""],
+  [1, 1, "Ana Souza", "", "81999112233", "Penicilina", "Prefere manhã"],
+  [2, 2, "Bruno Almeida", "", "81988223344", "", ""],
+  [3, 3, "Carla Mendes", "", "81977334455", "Látex", "Usa aparelho"],
+  [4, 4, "Diego Ferreira", "", "81966445566", "", ""],
 ];
 
 /** [id, nome, sessoes_inclusas, preco, validade_dias, ativo] */

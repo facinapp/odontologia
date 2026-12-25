@@ -21,7 +21,20 @@ CREATE TABLE IF NOT EXISTS tenants (
   tenant_id TEXT PRIMARY KEY,
   nome TEXT NOT NULL DEFAULT '',
   whatsapp TEXT NOT NULL DEFAULT '',
+  -- Troca de endereço: uma vez só, antes do plano pago.
+  slug_trocado_em TEXT NOT NULL DEFAULT '',
+  -- Conta no thelinkpays: id aleatório criado no cadastro, que não muda na
+  -- troca de endereço (consultórios antigos: o próprio tenant_id).
+  conta_id TEXT NOT NULL DEFAULT '',
   created_at TEXT DEFAULT (datetime('now'))
+);
+-- Endereços que um consultório já usou e trocou: ficam reservados para
+-- sempre (links, cartões e QR antigos nunca abrem o consultório de outra
+-- pessoa). `tenant_id` = endereço atual do dono.
+CREATE TABLE IF NOT EXISTS slugs_antigos (
+  slug TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  trocado_em TEXT DEFAULT (datetime('now'))
 );
 CREATE TABLE IF NOT EXISTS tenant_contas (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -53,6 +66,10 @@ CREATE TABLE IF NOT EXISTS configuracoes (
   retorno_dias INTEGER NOT NULL DEFAULT 30,
   sinal_tipo TEXT NOT NULL DEFAULT 'nenhum',
   sinal_valor REAL NOT NULL DEFAULT 0,
+  -- Pix do próprio consultório (sem chave, a agenda não mostra Pix).
+  pix_chave TEXT NOT NULL DEFAULT '',
+  pix_nome TEXT NOT NULL DEFAULT '',
+  pix_cidade TEXT NOT NULL DEFAULT '',
   updated_at TEXT DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_configuracoes_tenant ON configuracoes(tenant_id);
@@ -146,6 +163,10 @@ CREATE TABLE IF NOT EXISTS agendamentos (
   origem TEXT NOT NULL DEFAULT 'agendamento_publico',
   observacoes TEXT NOT NULL DEFAULT '',
   termo_aceito INTEGER NOT NULL DEFAULT 0,
+  -- Consentimento do próprio paciente (agenda pública): data/hora e versão
+  -- do termo. Vazio quando o agendamento veio do painel ou é retorno.
+  termo_aceito_em TEXT NOT NULL DEFAULT '',
+  termo_versao TEXT NOT NULL DEFAULT '',
   total REAL NOT NULL DEFAULT 0,
   forma_pagamento TEXT DEFAULT '',
   comissao_valor REAL NOT NULL DEFAULT 0,
@@ -153,6 +174,9 @@ CREATE TABLE IF NOT EXISTS agendamentos (
   sinal_valor REAL NOT NULL DEFAULT 0,
   sinal_status TEXT NOT NULL DEFAULT '',
   sinal_pix TEXT DEFAULT '',
+  -- Pacote (pacotes_pacientes.id) que pagou a consulta, para o estorno
+  -- voltar ao mesmo pacote no cancelamento.
+  pacote_paciente_id INTEGER NOT NULL DEFAULT 0,
   retorno_de_id INTEGER NOT NULL DEFAULT 0,
   created_at TEXT DEFAULT (datetime('now')),
   updated_at TEXT DEFAULT (datetime('now'))
@@ -161,6 +185,12 @@ CREATE INDEX IF NOT EXISTS idx_agendamentos_tenant ON agendamentos(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_agendamentos_tenant_date ON agendamentos(tenant_id, scheduled_date);
 CREATE INDEX IF NOT EXISTS idx_agendamentos_tenant_dentista_date ON agendamentos(tenant_id, dentista_id, scheduled_date);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_agendamentos_tenant_identifier ON agendamentos(tenant_id, identifier);
+-- Reforço contra dois agendamentos ativos no mesmo início com o mesmo
+-- dentista (a gravação já confere a sobreposição na mesma instrução).
+-- Só status ativos: consultas concluídas não bloqueiam a criação do índice
+-- num banco antigo com histórico duplicado.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_agendamentos_horario_unico ON agendamentos(tenant_id, dentista_id, scheduled_date, start_time)
+  WHERE status IN ('agendado', 'confirmado');
 CREATE TABLE IF NOT EXISTS prontuario (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   tenant_id TEXT NOT NULL DEFAULT 'default',
@@ -233,3 +263,10 @@ CREATE TABLE IF NOT EXISTS uso_mensal (
   UNIQUE (tenant_id, agendamento_id)
 );
 CREATE INDEX IF NOT EXISTS idx_uso_mensal_tenant_mes ON uso_mensal(tenant_id, mes);
+-- Limite de tentativas de login e cadastro (core/limite.ts).
+CREATE TABLE IF NOT EXISTS tentativas_login (
+  chave TEXT PRIMARY KEY,
+  tentativas INTEGER NOT NULL DEFAULT 0,
+  janela_inicio INTEGER NOT NULL DEFAULT 0,
+  bloqueado_ate INTEGER NOT NULL DEFAULT 0
+);

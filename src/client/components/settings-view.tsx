@@ -1,6 +1,6 @@
 /** Configurações do consultório — horários, antecedência, lembretes e sinal. */
 import { useEffect, useState } from "preact/hooks";
-import { api } from "../api";
+import { api, getTenant, setToken } from "../api";
 import { PageSkeleton, StateError } from "./page-states";
 import { ScreenHeader } from "./screen-header";
 import { FeedbackOk } from "./feedback";
@@ -22,6 +22,9 @@ interface Settings {
   retorno_dias: number;
   sinal_tipo: string;
   sinal_valor: number;
+  pix_chave: string;
+  pix_nome: string;
+  pix_cidade: string;
   dias_semana: string[];
 }
 
@@ -34,6 +37,11 @@ export function SettingsView() {
   const [ok, setOk] = useState("");
   const [carregando, setCarregando] = useState(false);
   const [carregandoTela, setCarregandoTela] = useState(true);
+  const [pinNovo, setPinNovo] = useState("");
+  const [pinAtual, setPinAtual] = useState("");
+  const [senhaPin, setSenhaPin] = useState("");
+  const [msgPin, setMsgPin] = useState("");
+  const [erroPin, setErroPin] = useState("");
 
   async function carregar() {
     setCarregandoTela(true);
@@ -65,6 +73,24 @@ export function SettingsView() {
       setErro((e as Error).message);
     } finally {
       setCarregando(false);
+    }
+  }
+
+  async function salvarPin() {
+    setErroPin("");
+    setMsgPin("");
+    try {
+      const d = await api<{ token: string; tenant: string }>("POST", "/api/owner/pin", {
+        pin: pinNovo, pin_atual: pinAtual, senha: senhaPin,
+      });
+      // O segredo dos tokens mudou: guarda o token novo.
+      setToken(d.token, d.tenant || getTenant() || undefined);
+      setPinNovo("");
+      setPinAtual("");
+      setSenhaPin("");
+      setMsgPin("PIN salvo. Outros aparelhos logados precisam entrar de novo.");
+    } catch (e) {
+      setErroPin((e as Error).message);
     }
   }
 
@@ -203,8 +229,62 @@ export function SettingsView() {
         </div>
       )}
 
+      <h3 style={{ fontSize: 18, margin: "24px 0 12px" }}>Pix do consultório</h3>
+      <p style={{ color: "#57534C", fontSize: 14, margin: "0 0 12px" }}>O sinal cai nesta chave. Sem chave, a agenda não mostra Pix.</p>
+      <label class="label" htmlFor="cfg-pix-chave">Chave Pix (CPF/CNPJ só números, celular com +55, e-mail ou chave aleatória)</label>
+      <input
+        id="cfg-pix-chave" class="field" autoComplete="off" maxLength={77}
+        value={settings.pix_chave ?? ""}
+        onInput={(e) => setSettings({ ...settings, pix_chave: (e.target as HTMLInputElement).value })}
+      />
+      <div style={{ marginTop: 12 }}>
+        <label class="label" htmlFor="cfg-pix-nome">Nome de quem recebe</label>
+        <input
+          id="cfg-pix-nome" class="field" maxLength={25}
+          value={settings.pix_nome ?? ""}
+          onInput={(e) => setSettings({ ...settings, pix_nome: (e.target as HTMLInputElement).value })}
+        />
+      </div>
+      <div style={{ marginTop: 12 }}>
+        <label class="label" htmlFor="cfg-pix-cidade">Cidade</label>
+        <input
+          id="cfg-pix-cidade" class="field" maxLength={15}
+          value={settings.pix_cidade ?? ""}
+          onInput={(e) => setSettings({ ...settings, pix_cidade: (e.target as HTMLInputElement).value })}
+        />
+      </div>
+
       <button class="btn-primary" style={{ marginTop: 24 }} disabled={carregando} onClick={salvar}>
         {carregando ? "Salvando..." : "Salvar configurações"}
+      </button>
+
+      <h3 style={{ fontSize: 18, margin: "32px 0 12px" }}>PIN do painel</h3>
+      <p style={{ color: "#57534C", fontSize: 14, margin: "0 0 12px" }}>
+        Crie ou troque o PIN (6 a 8 números). Confirme com o PIN atual ou com a senha da conta.
+      </p>
+      <label class="label" htmlFor="cfg-pin-novo">PIN novo</label>
+      <input
+        id="cfg-pin-novo" class="field" inputMode="numeric" type="password" autoComplete="new-password" maxLength={8}
+        value={pinNovo} onInput={(e) => setPinNovo((e.target as HTMLInputElement).value.replace(/\D/g, ""))}
+      />
+      <div style={{ marginTop: 12 }}>
+        <label class="label" htmlFor="cfg-pin-atual">PIN atual (se já tiver)</label>
+        <input
+          id="cfg-pin-atual" class="field" inputMode="numeric" type="password" autoComplete="off" maxLength={8}
+          value={pinAtual} onInput={(e) => setPinAtual((e.target as HTMLInputElement).value.replace(/\D/g, ""))}
+        />
+      </div>
+      <div style={{ marginTop: 12 }}>
+        <label class="label" htmlFor="cfg-pin-senha">Ou a senha da conta</label>
+        <input
+          id="cfg-pin-senha" class="field" type="password" autoComplete="current-password"
+          value={senhaPin} onInput={(e) => setSenhaPin((e.target as HTMLInputElement).value)}
+        />
+      </div>
+      {erroPin && <StateError message={erroPin} />}
+      {msgPin && <FeedbackOk message={msgPin} />}
+      <button class="btn-secondary" style={{ marginTop: 16 }} disabled={pinNovo.length < 6 || (!pinAtual && !senhaPin)} onClick={salvarPin}>
+        Salvar PIN
       </button>
     </div>
   );

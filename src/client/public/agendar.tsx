@@ -63,6 +63,8 @@ export function Agendar() {
   const [hora, setHora] = useState("");
   const [nome, setNome] = useState("");
   const [telefone, setTelefone] = useState("");
+  const [codigo, setCodigo] = useState("");
+  const [buscou, setBuscou] = useState(false);
   const [email, setEmail] = useState("");
   const [observacoes, setObservacoes] = useState("");
   const [termo, setTermo] = useState(false);
@@ -175,15 +177,16 @@ export function Agendar() {
     }
   }
 
-  async function buscarMeus() {
+  async function buscarMeus(tel = telefone, cod = codigo) {
     setErro("");
     setCarregando(true);
     try {
       const d = await api<{ agendamentos: Agendamento[] }>(
         "GET",
-        `/api/public/meus-agendamentos?telefone=${encodeURIComponent(telefone)}${tenantSuffix}`,
+        `/api/public/meus-agendamentos?telefone=${encodeURIComponent(tel)}&codigo=${encodeURIComponent(cod.trim())}${tenantSuffix}`,
       );
       setMeus(d.agendamentos);
+      setBuscou(true);
     } catch (e) {
       setErro((e as Error).message);
       setMeus([]);
@@ -221,7 +224,7 @@ export function Agendar() {
           Seu horário está reservado. O consultório confirma por WhatsApp.
         </p>
         <div class="card" style={{ marginTop: 20 }}>
-          <p style={{ margin: 0, color: "#57534C", fontSize: 14 }}>Seu código</p>
+          <p style={{ margin: 0, color: "#57534C", fontSize: 14 }}>Seu código (guarde: com ele e o telefone você vê ou cancela a consulta)</p>
           <p class="font-mono" style={{ margin: "4px 0 0", fontSize: 24, fontWeight: 700 }}>{sucesso.identifier}</p>
           {sucesso.booking && (
             <p style={{ margin: "12px 0 0", color: "#4A4640" }}>
@@ -231,7 +234,7 @@ export function Agendar() {
           )}
           <p style={{ margin: "8px 0 0", color: "#4A4640" }}>
             {sucesso.credito_origem === "pacote" && "Pago com crédito do seu pacote de sessões."}
-            {sucesso.credito_origem === "avulso" && `Total: ${formatBRL(sucesso.total)}. Pague no consultório.`}
+            {sucesso.credito_origem === "avulso" && `Total: ${formatBRL(sucesso.total)}. Pague no consultório. Se você tem pacote de sessões, o consultório aplica o crédito na consulta.`}
             {sucesso.credito_origem !== "pacote" && sucesso.credito_origem !== "avulso" && sucesso.credito_origem && (
               <>Origem: {sucesso.credito_origem}</>
             )}
@@ -260,23 +263,12 @@ export function Agendar() {
           style={{ marginTop: 16 }}
           onClick={async () => {
             const tel = sucesso.telefone;
+            const cod = sucesso.identifier;
             setTelefone(tel);
+            setCodigo(cod);
             setSucesso(null);
             setPasso(0);
-            setCarregando(true);
-            setErro("");
-            try {
-              const d = await api<{ agendamentos: Agendamento[] }>(
-                "GET",
-                `/api/public/meus-agendamentos?telefone=${encodeURIComponent(tel)}${tenantSuffix}`,
-              );
-              setMeus(d.agendamentos);
-            } catch (e) {
-              setErro((e as Error).message);
-              setMeus([]);
-            } finally {
-              setCarregando(false);
-            }
+            await buscarMeus(tel, cod);
           }}
         >
           Ver ou cancelar esta consulta
@@ -317,7 +309,7 @@ export function Agendar() {
       </h1>
       <p style={{ color: "#57534C", margin: "0 0 20px" }}>
         {lojaNome ? `${lojaNome}. ` : ""}
-        {passo === 0 && "Informe o telefone para ver e cancelar."}
+        {passo === 0 && "Informe o telefone e o código da consulta para ver ou cancelar."}
         {passo === 1 && "1. Procedimento"}
         {passo === 2 && "2. Horário"}
         {passo === 3 && "3. Seus dados"}
@@ -340,17 +332,29 @@ export function Agendar() {
             value={telefone}
             onInput={(e) => setTelefone(formatPhone((e.target as HTMLInputElement).value))}
           />
-          <button class="btn-primary" style={{ marginTop: 16 }} disabled={carregando || !telefone} onClick={buscarMeus}>
-            {carregando ? "Buscando..." : "Ver consultas"}
+          <label class="label" htmlFor="codigo-meus" style={{ marginTop: 12 }}>Código da consulta</label>
+          <input
+            id="codigo-meus"
+            class="field"
+            placeholder="AGD-..."
+            autoCapitalize="characters"
+            value={codigo}
+            onInput={(e) => setCodigo((e.target as HTMLInputElement).value.toUpperCase())}
+          />
+          <p style={{ color: "#57534C", fontSize: 14, margin: "6px 0 0" }}>
+            O código aparece na tela de confirmação do agendamento. Sem ele, fale com o consultório.
+          </p>
+          <button class="btn-primary" style={{ marginTop: 16 }} disabled={carregando || !telefone || !codigo.trim()} onClick={() => buscarMeus()}>
+            {carregando ? "Buscando..." : "Ver consulta"}
           </button>
-          {meus.length === 0 && !carregando && (
-            <p style={{ color: "#57534C", marginTop: 16 }}>Nenhuma consulta encontrada para este telefone.</p>
+          {buscou && meus.length === 0 && !carregando && (
+            <p style={{ color: "#57534C", marginTop: 16 }}>Nenhuma consulta com este telefone e código.</p>
           )}
           {meus.map((b) => (
-            <div key={b.id} class="card" style={{ marginTop: 12 }}>
+            <div key={b.identifier} class="card" style={{ marginTop: 12 }}>
               <p style={{ margin: 0, fontWeight: 600 }}>{b.procedimento_name}</p>
               <p style={{ margin: "6px 0 0", color: "#4A4640", fontSize: 14 }}>
-                {formatISODateBR(b.scheduled_date)} às {b.start_time} · {formatBRL(b.total)}
+                {formatISODateBR(b.scheduled_date)} às {b.start_time}{b.dentista_name ? ` · ${b.dentista_name}` : ""}
               </p>
               <p style={{ margin: "4px 0 0", color: "#57534C", fontSize: 13 }}>
                 Código {b.identifier} · {b.status}
@@ -586,7 +590,9 @@ export function Agendar() {
             />
             <span style={{ fontSize: 14, color: "#4A4640" }}>
               Li e aceito o termo: informo ao dentista qualquer alergia, condição de saúde ou medicamento
-              em uso antes do atendimento.
+              em uso antes do atendimento, e autorizo o consultório a guardar meus dados de saúde
+              (prontuário) para o meu atendimento, como explica a{" "}
+              <a href="/privacidade" target="_blank" rel="noopener" style={{ color: "#12663D" }}>política de privacidade</a>.
             </span>
           </label>
 

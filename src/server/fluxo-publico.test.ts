@@ -5,6 +5,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "./index.ts";
+import { comoDono } from "./test-helpers.ts";
 import { makeTestDb } from "./test-db.ts";
 
 function isoOf(d: Date): string {
@@ -18,13 +19,13 @@ function nextWorkday(): string {
 }
 
 function setup() {
-  const { db } = makeTestDb();
+  const { db, sqlite } = makeTestDb();
   const app = createApp();
   const env = { DB: db as never };
   const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
     const res = await app.request(path, {
       ...init,
-      headers: { "content-type": "application/json", ...(headers ?? {}) },
+      headers: { "content-type": "application/json", ...(await comoDono(sqlite, path, headers ?? {})) },
     }, env);
     const body = await res.json().catch(() => ({}));
     return { res, body: body as Record<string, any> };
@@ -82,14 +83,14 @@ test("fluxo: /p/<slug> agenda, lista e cancela só no tenant certo", async () =>
   const identifier = booked.body.identifier as string;
 
   const meus = await req(
-    `/api/public/meus-agendamentos?telefone=(81)%2097777-6666&tenant=${tenant}`,
+    `/api/public/meus-agendamentos?telefone=(81)%2097777-6666&codigo=${identifier}&tenant=${tenant}`,
   );
   assert.equal(meus.body.agendamentos.length, 1);
   assert.equal(meus.body.agendamentos[0].identifier, identifier);
 
   // Default não vê a consulta do tenant.
   const defaultMeus = await req(
-    `/api/public/meus-agendamentos?telefone=(81)%2097777-6666`,
+    `/api/public/meus-agendamentos?telefone=(81)%2097777-6666&codigo=${identifier}`,
   );
   assert.equal(defaultMeus.body.agendamentos.length, 0);
 
@@ -100,7 +101,7 @@ test("fluxo: /p/<slug> agenda, lista e cancela só no tenant certo", async () =>
   assert.equal(cancel.res.status, 200, JSON.stringify(cancel.body));
 
   const depois = await req(
-    `/api/public/meus-agendamentos?telefone=(81)%2097777-6666&tenant=${tenant}`,
+    `/api/public/meus-agendamentos?telefone=(81)%2097777-6666&codigo=${identifier}&tenant=${tenant}`,
   );
   assert.equal(depois.body.agendamentos[0].status, "cancelado");
 });

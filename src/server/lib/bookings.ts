@@ -70,9 +70,9 @@ const BOOKING_SELECT = `
   SELECT b.*, c.name as paciente_name, c.phone as paciente_phone,
          s.name as procedimento_name, st.name as dentista_name
   FROM agendamentos b
-  LEFT JOIN pacientes c ON c.id = b.paciente_id
-  LEFT JOIN procedimentos s ON s.id = b.procedimento_id
-  LEFT JOIN dentistas st ON st.id = b.dentista_id
+  LEFT JOIN pacientes c ON c.id = b.paciente_id AND c.tenant_id = b.tenant_id
+  LEFT JOIN procedimentos s ON s.id = b.procedimento_id AND s.tenant_id = b.tenant_id
+  LEFT JOIN dentistas st ON st.id = b.dentista_id AND st.tenant_id = b.tenant_id
 `;
 
 export async function getBooking(tenant: string, id: number): Promise<BookingRow | null> {
@@ -118,7 +118,7 @@ export interface CaixaRow {
 export async function caixaDoDia(tenant: string, dateISO: string): Promise<CaixaRow> {
   const concluidos = await query<{ total: number; forma_pagamento: string; dentista_id: number; dentista_name: string; comissao_valor: number }>(
     `SELECT b.total, b.forma_pagamento, b.dentista_id, COALESCE(st.name, '') as dentista_name, b.comissao_valor
-     FROM agendamentos b LEFT JOIN dentistas st ON st.id = b.dentista_id
+     FROM agendamentos b LEFT JOIN dentistas st ON st.id = b.dentista_id AND st.tenant_id = b.tenant_id
      WHERE b.tenant_id = ? AND b.scheduled_date = ? AND b.status = 'concluido'`,
     [tenant, dateISO],
   );

@@ -20,3 +20,8 @@ data.db-wal
 .DS_Store
 *.suo
 *.sw?
+
+# Bancos SQLite locais (nunca no git)
+*.db
+*.db-shm
+*.db-wal

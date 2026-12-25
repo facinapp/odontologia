@@ -1,6 +1,6 @@
 /** Tela Pacientes — lista, ficha, criação e edição. */
 import { useEffect, useState } from "preact/hooks";
-import { api, type Paciente, type Pacote, type ProntuarioEntry } from "../api";
+import { api, baixarArquivo, type Paciente, type Pacote, type ProntuarioEntry } from "../api";
 import { formatPhone } from "../lib/format";
 import { formatDateInput } from "./date-input";
 import { EmptyState, PageSkeleton, StateError } from "./page-states";
@@ -112,6 +112,36 @@ export function PacientesView() {
       setPacoteId(0);
       setOk("Pacote vinculado.");
       await abrirPaciente(selecionado);
+    } catch (e) {
+      setErro((e as Error).message);
+    }
+  }
+
+  async function exportarDados() {
+    if (!selecionado) return;
+    setErro("");
+    setOk("");
+    try {
+      await baixarArquivo(`/api/owner/pacientes/${selecionado.id}/exportar`, `paciente-${selecionado.numero || selecionado.id}.json`);
+      setOk("Arquivo com todos os dados do paciente baixado.");
+    } catch (e) {
+      setErro((e as Error).message);
+    }
+  }
+
+  async function excluirPaciente() {
+    if (!selecionado) return;
+    const certeza = window.confirm(
+      `Excluir ${selecionado.name} e TODOS os registros (agendamentos, prontuário, pacotes)? Não dá para desfazer.`,
+    );
+    if (!certeza) return;
+    setErro("");
+    setOk("");
+    try {
+      await api("DELETE", `/api/owner/pacientes/${selecionado.id}`);
+      setSelecionado(null);
+      setOk("Paciente e todos os registros excluídos.");
+      await carregar();
     } catch (e) {
       setErro((e as Error).message);
     }
@@ -305,6 +335,15 @@ export function PacientesView() {
               )}
             </div>
           ))}
+
+          <h3 style={{ fontSize: 16, margin: "16px 0 8px" }}>Dados do paciente (LGPD)</h3>
+          <p style={{ color: "#57534C", fontSize: 13, margin: "0 0 8px" }}>
+            Quando o paciente pedir, entregue a cópia dos dados ou exclua tudo.
+          </p>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button class="btn-secondary" style={{ height: 48 }} onClick={exportarDados}>Baixar dados (JSON)</button>
+            <button class="btn-secondary" style={{ height: 48, color: "#A23B2A" }} onClick={excluirPaciente}>Excluir paciente</button>
+          </div>
 
           <button
             style={{ background: "none", border: "none", color: "#12663D", fontWeight: 600, padding: "16px 0 0", cursor: "pointer", minHeight: 48 }}

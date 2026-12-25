@@ -1,7 +1,7 @@
 /**
- * Onda 2 — requireOwnerStrict aceita token do produto/PIN mesmo com
- * Cloudflare Access configurado. Access é portão de página; o login do
- * produto sustenta o painel sozinho.
+ * requireOwnerStrict aceita só o token do produto (conta ou PIN) assinado
+ * com o segredo do próprio tenant. Não existe mais Cloudflare Access: as
+ * variáveis CF_ACCESS_* do ambiente não mudam nada.
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -9,6 +9,7 @@ import { createApp } from "./index.ts";
 import { makeTestDb } from "./test-db.ts";
 import { run } from "./db.ts";
 
+// Restos de ambiente antigo: não podem abrir nem fechar nada.
 const ACCESS_ENV = {
   CF_ACCESS_TEAM_DOMAIN: "facin.cloudflareaccess.com",
   CF_ACCESS_AUD: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
@@ -92,18 +93,17 @@ test("owner-strict: sem token → 401; token de outro tenant → 401", async () 
   assert.equal(bad.res.status, 401);
 });
 
-test("owner-strict: token de sessão por PIN → 200 com Access configurado", async () => {
-  const { req } = setup(ACCESS_ENV);
-  // Tenant default: cria PIN e entra.
+test("owner-strict: token de sessão por PIN → 200 (CF_ACCESS_* no ambiente não muda nada)", async () => {
+  const { req } = setup({ ...ACCESS_ENV, FACIN_SUPORTE_TOKEN: "tok-suporte" });
+  // Tenant default: o suporte cria o PIN e o dono entra.
   const setupPin = await req("/api/owner/setup", {
     method: "POST",
-    body: JSON.stringify({ pin: "4321" }),
-  });
-  // Com Access configurado, setup ainda é público (ABERTO).
+    body: JSON.stringify({ pin: "432100" }),
+  }, { "x-facin-suporte": "tok-suporte" });
   assert.equal(setupPin.res.status, 200, JSON.stringify(setupPin.body));
   const login = await req("/api/owner/login", {
     method: "POST",
-    body: JSON.stringify({ pin: "4321" }),
+    body: JSON.stringify({ pin: "432100" }),
   });
   assert.equal(login.res.status, 200, JSON.stringify(login.body));
   const token = login.body.token as string;
@@ -111,7 +111,7 @@ test("owner-strict: token de sessão por PIN → 200 com Access configurado", as
   assert.equal(procs.res.status, 200, JSON.stringify(procs.body));
   const me = await req("/api/owner/me", undefined, auth(token));
   assert.equal(me.res.status, 200);
-  assert.equal(me.body.iss, "pin");
+  assert.equal(me.body.iss, "facin");
 });
 
 test("owner-strict: settings devolve tenants.nome quando configuracoes.nome está vazio", async () => {
@@ -149,7 +149,7 @@ test("owner-strict: settings devolve tenants.nome quando configuracoes.nome est�
   assert.equal(again.body.nome, "Consultório Nome Salvo");
 });
 
-test("owner-strict: com Access configurado, sem credencial continua 401; públicas seguem 200", async () => {
+test("owner-strict: com CF_ACCESS_* no ambiente, sem credencial continua 401; públicas seguem 200", async () => {
   const { req } = setup(ACCESS_ENV);
   assert.equal((await req("/api/owner/resumo")).res.status, 401);
   assert.equal((await req("/api/owner/caixa")).res.status, 401);
