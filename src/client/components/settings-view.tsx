@@ -1,6 +1,6 @@
 /** Configurações do consultório — horários, antecedência, lembretes e sinal. */
 import { useEffect, useState } from "preact/hooks";
-import { api } from "../api";
+import { api, getTenant, setToken } from "../api";
 import { PageSkeleton, StateError } from "./page-states";
 import { ScreenHeader } from "./screen-header";
 import { FeedbackOk } from "./feedback";
@@ -37,6 +37,11 @@ export function SettingsView() {
   const [ok, setOk] = useState("");
   const [carregando, setCarregando] = useState(false);
   const [carregandoTela, setCarregandoTela] = useState(true);
+  const [pinNovo, setPinNovo] = useState("");
+  const [pinAtual, setPinAtual] = useState("");
+  const [senhaPin, setSenhaPin] = useState("");
+  const [msgPin, setMsgPin] = useState("");
+  const [erroPin, setErroPin] = useState("");
 
   async function carregar() {
     setCarregandoTela(true);
@@ -68,6 +73,24 @@ export function SettingsView() {
       setErro((e as Error).message);
     } finally {
       setCarregando(false);
+    }
+  }
+
+  async function salvarPin() {
+    setErroPin("");
+    setMsgPin("");
+    try {
+      const d = await api<{ token: string; tenant: string }>("POST", "/api/owner/pin", {
+        pin: pinNovo, pin_atual: pinAtual, senha: senhaPin,
+      });
+      // O segredo dos tokens mudou: guarda o token novo.
+      setToken(d.token, d.tenant || getTenant() || undefined);
+      setPinNovo("");
+      setPinAtual("");
+      setSenhaPin("");
+      setMsgPin("PIN salvo. Outros aparelhos logados precisam entrar de novo.");
+    } catch (e) {
+      setErroPin((e as Error).message);
     }
   }
 
@@ -233,6 +256,35 @@ export function SettingsView() {
 
       <button class="btn-primary" style={{ marginTop: 24 }} disabled={carregando} onClick={salvar}>
         {carregando ? "Salvando..." : "Salvar configurações"}
+      </button>
+
+      <h3 style={{ fontSize: 18, margin: "32px 0 12px" }}>PIN do painel</h3>
+      <p style={{ color: "#57534C", fontSize: 14, margin: "0 0 12px" }}>
+        Crie ou troque o PIN (6 a 8 números). Confirme com o PIN atual ou com a senha da conta.
+      </p>
+      <label class="label" htmlFor="cfg-pin-novo">PIN novo</label>
+      <input
+        id="cfg-pin-novo" class="field" inputMode="numeric" type="password" autoComplete="new-password" maxLength={8}
+        value={pinNovo} onInput={(e) => setPinNovo((e.target as HTMLInputElement).value.replace(/\D/g, ""))}
+      />
+      <div style={{ marginTop: 12 }}>
+        <label class="label" htmlFor="cfg-pin-atual">PIN atual (se já tiver)</label>
+        <input
+          id="cfg-pin-atual" class="field" inputMode="numeric" type="password" autoComplete="off" maxLength={8}
+          value={pinAtual} onInput={(e) => setPinAtual((e.target as HTMLInputElement).value.replace(/\D/g, ""))}
+        />
+      </div>
+      <div style={{ marginTop: 12 }}>
+        <label class="label" htmlFor="cfg-pin-senha">Ou a senha da conta</label>
+        <input
+          id="cfg-pin-senha" class="field" type="password" autoComplete="current-password"
+          value={senhaPin} onInput={(e) => setSenhaPin((e.target as HTMLInputElement).value)}
+        />
+      </div>
+      {erroPin && <StateError message={erroPin} />}
+      {msgPin && <FeedbackOk message={msgPin} />}
+      <button class="btn-secondary" style={{ marginTop: 16 }} disabled={pinNovo.length < 6 || (!pinAtual && !senhaPin)} onClick={salvarPin}>
+        Salvar PIN
       </button>
     </div>
   );

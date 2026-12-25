@@ -28,6 +28,14 @@ CREATE TABLE IF NOT EXISTS tenants (
   conta_id TEXT NOT NULL DEFAULT '',
   created_at TEXT DEFAULT (datetime('now'))
 );
+-- Endereços que um consultório já usou e trocou: ficam reservados para
+-- sempre (links, cartões e QR antigos nunca abrem o consultório de outra
+-- pessoa). `tenant_id` = endereço atual do dono.
+CREATE TABLE IF NOT EXISTS slugs_antigos (
+  slug TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  trocado_em TEXT DEFAULT (datetime('now'))
+);
 CREATE TABLE IF NOT EXISTS tenant_contas (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   tenant_id TEXT NOT NULL,
@@ -177,10 +185,12 @@ CREATE INDEX IF NOT EXISTS idx_agendamentos_tenant ON agendamentos(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_agendamentos_tenant_date ON agendamentos(tenant_id, scheduled_date);
 CREATE INDEX IF NOT EXISTS idx_agendamentos_tenant_dentista_date ON agendamentos(tenant_id, dentista_id, scheduled_date);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_agendamentos_tenant_identifier ON agendamentos(tenant_id, identifier);
--- Dois pedidos ao mesmo tempo para o mesmo início com o mesmo dentista: o
--- segundo bate aqui (a conferência de conflito é SELECT e depois INSERT).
+-- Reforço contra dois agendamentos ativos no mesmo início com o mesmo
+-- dentista (a gravação já confere a sobreposição na mesma instrução).
+-- Só status ativos: consultas concluídas não bloqueiam a criação do índice
+-- num banco antigo com histórico duplicado.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_agendamentos_horario_unico ON agendamentos(tenant_id, dentista_id, scheduled_date, start_time)
-  WHERE status IN ('agendado', 'confirmado', 'concluido');
+  WHERE status IN ('agendado', 'confirmado');
 CREATE TABLE IF NOT EXISTS prontuario (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   tenant_id TEXT NOT NULL DEFAULT 'default',

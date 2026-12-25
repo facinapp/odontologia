@@ -13,7 +13,8 @@
 import { Hono } from "hono";
 import { get, query, run } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
-import { requireOwner, requireOwnerStrict, setupOwnerPin, loginOwnerPin, ownerHasPin, criarPinDaConta } from "../lib/auth.ts";
+import { requireOwner, requireOwnerStrict, setupOwnerPin, loginOwnerPin, ownerHasPin, trocarPinDoDono } from "../lib/auth.ts";
+import { suporteConfere } from "./suporte.ts";
 import {
   LIMITE_CONTA, LIMITE_IP, ipDoPedido, tentar, limparTentativas, mensagemBloqueio,
 } from "../core/limite.ts";
@@ -43,26 +44,54 @@ async function guard(c: Parameters<typeof requireOwner>[0]) {
 
 /* ---------- PIN do dono ---------- */
 
-// Sem token, o setup só cria o primeiro PIN do piloto (`default`) numa
-// instalação nova. Um consultório cadastrado só cria o PIN já logado na conta.
+// Sem token, o setup só cria o primeiro PIN do piloto (`default`), e só
+// com o segredo do suporte no header `x-facin-suporte`; sem ele, 404. Logado,
+// é a mesma troca de `/api/owner/pin` (pede o PIN atual ou a senha).
 ownerRoutes.post("/api/owner/setup", async (c) => {
   const tenant = tenantId(c);
-  const body = await c.req.json().catch(() => null) as { pin?: string } | null;
+  const body = await c.req.json().catch(() => null) as { pin?: string; pin_atual?: string; senha?: string } | null;
   const pin = String(body?.pin ?? "");
-  if (await requireOwner(c as never)) {
-    const result = await criarPinDaConta(tenant, pin);
-    if (!result.ok) return c.json({ error: result.error }, result.status ?? 400);
-    return c.json({ ok: true });
-  }
-  if (await ownerHasPin(c, tenant)) {
+  if (await requireOwner(c as never)) return trocarPin(c, tenant, pin, body);
+  const suporteOk = suporteConfere(c.env as Record<string, unknown> | undefined, c.req.header("x-facin-suporte") ?? "");
+  if (suporteOk && (await ownerHasPin(c, tenant))) {
     return c.json({ error: "PIN já criado para este consultório — entre com o PIN." }, 409);
   }
-  const result = await setupOwnerPin(c, tenant, pin);
+  const result = await setupOwnerPin(c, tenant, pin, suporteOk);
   if (!result.ok) {
-    if (result.status === 409) return c.json({ error: "Entre com a conta do consultório para criar o PIN." }, 401);
+    if (result.status === 404) {
+      return c.json({ error: "Para criar o PIN, entre com a conta do consultório e use Ajustes › PIN do painel." }, 404);
+    }
     return c.json({ error: result.error }, result.status ?? 400);
   }
   return c.json({ ok: true });
+});
+
+/**
+ * Cria ou troca o PIN do dono logado: token do próprio consultório E o PIN
+ * atual ou a senha da conta (um token roubado sozinho não fica com o
+ * consultório). Mesmo limite do login por PIN, porque confere segredo.
+ * Troca o segredo dos tokens: quem estava logado com outro token sai.
+ */
+async function trocarPin(
+  c: Parameters<typeof ipDoPedido>[0] & { json: (b: unknown, s?: number) => Response },
+  tenant: string,
+  pin: string,
+  body: { pin_atual?: string; senha?: string } | null,
+) {
+  const chaves = [`pin:${tenant}`, `ip:${ipDoPedido(c)}`];
+  const espera = await tentar([[chaves[0], LIMITE_CONTA], [chaves[1], LIMITE_IP]]);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
+  const result = await trocarPinDoDono(tenant, pin, { pinAtual: body?.pin_atual, senha: body?.senha });
+  if (!result.ok) return c.json({ error: result.error }, result.status ?? 400);
+  await limparTentativas(chaves[0]);
+  return c.json({ ok: true, token: result.token, tenant });
+}
+
+ownerRoutes.post("/api/owner/pin", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const body = await c.req.json().catch(() => null) as { pin?: string; pin_atual?: string; senha?: string } | null;
+  return trocarPin(c as never, tenant, String(body?.pin ?? ""), body);
 });
 
 ownerRoutes.post("/api/owner/login", async (c) => {
@@ -244,13 +273,16 @@ ownerRoutes.patch("/api/owner/agendamentos/:id/status", async (c) => {
       if (apt) await gerarFilaParaAgendamento(tenant, shopName, apt, settings.lembrete_janelas);
     }
   } else if (to === "cancelado") {
-    await cancelBooking(tenant, id);
+    if (!(await cancelBooking(tenant, id))) return c.json({ error: "Este agendamento não pode mais ser cancelado." }, 409);
     await cancelarFilaPendente(tenant, id);
   } else {
-    await run(
-      "UPDATE agendamentos SET status = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
-      [to, id, tenant],
+    // Só muda se o status ainda é o que foi lido (outro pedido pode ter
+    // cancelado ou concluído no meio).
+    const mudou = await run(
+      "UPDATE agendamentos SET status = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ? AND status = ?",
+      [to, id, tenant, booking.status],
     );
+    if (!mudou.changes) return c.json({ error: "O agendamento mudou no meio. Atualize a tela." }, 409);
   }
   const updated = await getBooking(tenant, id);
   return c.json({ ok: true, booking: updated });

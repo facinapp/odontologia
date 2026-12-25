@@ -7,7 +7,8 @@
  *   - POST /api/auth/login: e-mail + senha -> token + tenant.
  *   - POST /api/auth/google: id_token do Google (GIS), conferido no Google
  *     (core/google.ts: assinatura, aud, iss, exp, e-mail verificado) ->
- *     conta por google_sub ou e-mail, cria o tenant quando é a primeira vez.
+ *     conta por google_sub (só se o e-mail do token for o da conta) ou
+ *     e-mail, cria o tenant quando é a primeira vez.
  *     Sem GOOGLE_CLIENT_ID, 503.
  *   - POST /api/auth/slug: troca o endereço do tenant uma vez só, antes do
  *     plano pago, movendo TODAS as tabelas do tenant.
@@ -55,7 +56,7 @@ export const TABELAS_DO_TENANT = [
   "tenant_contas", "owner_auth", "configuracoes", "dentistas", "folgas_dentista",
   "procedimentos", "pacientes", "pacotes", "pacotes_pacientes", "agendamentos",
   "prontuario", "lembretes_fila", "mensagens_agendadas", "mensagem_envios",
-  "tenant_plano", "uso_mensal",
+  "tenant_plano", "uso_mensal", "slugs_antigos",
 ];
 
 /**
@@ -71,9 +72,12 @@ async function temLinha(tabela: string, slug: string): Promise<boolean> {
   return !!row;
 }
 
-/** O slug pertence a um consultório (linha em `tenants` ou dado em qualquer tabela do tenant)? */
+/** O slug pertence a um consultório (linha em `tenants`, endereço antigo reservado ou dado em qualquer tabela do tenant)? */
 export async function slugEmUso(slug: string): Promise<boolean> {
   if (await temLinha("tenants", slug)) return true;
+  // Endereço que um consultório já usou: links, cartões e QR antigos nunca
+  // passam a abrir o consultório de outra pessoa.
+  if (await get<{ x: number }>("SELECT 1 AS x FROM slugs_antigos WHERE slug = ?", [slug]).catch(() => null)) return true;
   for (const tabela of TABELAS_DO_TENANT) {
     if (LINHAS_SOLTAS.includes(tabela)) continue;
     if (await temLinha(tabela, slug)) return true;
@@ -189,10 +193,19 @@ authRoutes.post("/api/auth/google", async (c) => {
   if (esperaIp > 0) return c.json({ error: mensagemBloqueio(esperaIp) }, 429);
   const claims = await verificarIdTokenGoogle(clientId, String(body?.id_token ?? ""));
   if (!claims) return c.json({ error: "Não consegui confirmar sua conta Google — tente de novo." }, 401);
-  const porSub = await get<{ tenant_id: string }>(
-    "SELECT tenant_id FROM tenant_contas WHERE google_sub = ? AND google_sub != ''", [claims.sub],
+  const porSub = await get<{ tenant_id: string; email: string }>(
+    "SELECT tenant_id, email FROM tenant_contas WHERE google_sub = ? AND google_sub != ''", [claims.sub],
   ).catch(() => null);
   if (porSub) {
+    // O código antigo gravava o `google_sub` de um token sem assinatura em
+    // qualquer conta: um id plantado antes do deploy não pode abrir a conta
+    // de outra pessoa. O e-mail conferido pelo Google tem de ser o da conta.
+    if (String(porSub.email ?? "").trim().toLowerCase() !== String(claims.email ?? "").trim().toLowerCase()) {
+      return c.json({
+        error: "Esta conta Google não é a do consultório. Entre com e-mail e senha ou fale com o suporte.",
+        codigo: "google_outro_email",
+      }, 409);
+    }
     const token = await issueToken(porSub.tenant_id);
     return c.json({ ok: true, token, tenant: porSub.tenant_id });
   }
@@ -259,10 +272,35 @@ authRoutes.post("/api/auth/slug", async (c) => {
   for (const table of LINHAS_SOLTAS) {
     await run(`DELETE FROM ${table} WHERE tenant_id = ?`, [slug]);
   }
-  await run("UPDATE tenants SET tenant_id = ?, slug_trocado_em = datetime('now') WHERE tenant_id = ?", [slug, tenant]);
+  // Reserva o endereço antigo primeiro (chave primária: dois pedidos em
+  // paralelo, só um passa). Ele fica "em uso" para sempre; as rotas públicas
+  // nele dão 404 (não há mais linha em `tenants`).
+  try {
+    await run("INSERT INTO slugs_antigos (slug, tenant_id) VALUES (?, ?)", [tenant, slug]);
+  } catch {
+    return c.json({ error: "O endereço já foi trocado uma vez. Para trocar de novo, fale com o suporte." }, 403);
+  }
+  let moveu;
+  try {
+    moveu = await run(
+      "UPDATE tenants SET tenant_id = ?, slug_trocado_em = datetime('now') WHERE tenant_id = ? AND slug_trocado_em = ''",
+      [slug, tenant],
+    );
+  } catch {
+    // Outro consultório ficou com o endereço novo no meio (chave primária).
+    await run("DELETE FROM slugs_antigos WHERE slug = ? AND tenant_id = ?", [tenant, slug]);
+    return c.json({ error: "Este endereço já está em uso." }, 409);
+  }
+  if (!moveu.changes) {
+    await run("DELETE FROM slugs_antigos WHERE slug = ? AND tenant_id = ?", [tenant, slug]);
+    return c.json({ error: "O endereço já foi trocado uma vez. Para trocar de novo, fale com o suporte." }, 403);
+  }
   for (const table of TABELAS_DO_TENANT) {
+    if (table === "slugs_antigos") continue;
     await run(`UPDATE ${table} SET tenant_id = ? WHERE tenant_id = ?`, [slug, tenant]);
   }
+  // Endereços reservados antes (pelo suporte) passam a apontar para o novo.
+  await run("UPDATE slugs_antigos SET tenant_id = ? WHERE tenant_id = ?", [slug, tenant]);
   const token = await issueToken(slug);
   return c.json({ ok: true, tenant: slug, token });
 });

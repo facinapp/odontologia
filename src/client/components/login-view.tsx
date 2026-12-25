@@ -38,8 +38,9 @@ export function LoginView(props: { onLogin: (tenant: string) => void }) {
     } catch (e) {
       const msg = (e as Error).message;
       if (msg.includes("Nenhum PIN criado")) {
-        setCriarPin(true);
-        setErroPin("Crie o PIN de acesso do painel (4 a 8 dígitos). Só a primeira vez.");
+        // O PIN se cria logado na conta (Ajustes › PIN do painel), com a senha.
+        setCriarPin(false);
+        setErroPin("Este consultório ainda não tem PIN. Entre com e-mail e senha e crie o PIN em Ajustes.");
       } else {
         setErroPin(msg);
       }

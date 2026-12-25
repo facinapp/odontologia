@@ -48,11 +48,19 @@ export interface CreateBookingInput {
   retornoDeId?: number;
   /** Quando true, não rejeita data/hora no passado (usado para retornos marcados). */
   permitirPassado?: boolean;
+  /**
+   * Limite da agenda pública: roda depois de validar o pedido inteiro e
+   * antes de gravar, para erro de formulário ou horário ocupado não contar.
+   * Devolve os segundos de espera (0 = segue).
+   */
+  limite?: () => Promise<number>;
 }
 
 export interface CreateBookingResult {
   ok: boolean;
   error?: string;
+  /** Segundos de espera quando o limite público barrou o pedido. */
+  espera?: number;
   bookingId?: number;
   identifier?: string;
   pacienteId?: number;
@@ -155,6 +163,10 @@ export async function createBooking(
   if (await dentistaOcupado(tenant, dentista.id, input.data, input.hora, fimHora)) {
     return { ok: false, error: "Este horário invade outra consulta do dentista." };
   }
+  if (input.limite) {
+    const espera = await input.limite();
+    if (espera > 0) return { ok: false, espera };
+  }
 
   let paciente = await get<{ id: number; name: string }>(
     "SELECT id, name FROM pacientes WHERE tenant_id = ? AND phone = ?",
@@ -217,29 +229,40 @@ export async function createBooking(
 
   const identifier = await nextBookingIdentifier();
   let res: Awaited<ReturnType<typeof run>>;
-  try {
-    res = await run(
-      `INSERT INTO agendamentos (tenant_id, identifier, paciente_id, procedimento_id, dentista_id, scheduled_date, start_time, end_time, status, origem, observacoes, termo_aceito, termo_aceito_em, termo_versao, total, credito_origem, pacote_paciente_id, sinal_valor, sinal_status, sinal_pix, retorno_de_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'agendado', ?, ?, ?, ${termoAceito ? "datetime('now')" : "''"}, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [tenant, identifier, paciente.id, procedimento.id, dentista.id, input.data, input.hora, fimHora,
-       input.origem ?? "agendamento_publico", (input.observacoes ?? "").trim(),
-       termoAceito ? 1 : 0, termoAceito ? TERMO_VERSAO : "", total, creditoOrigem, pacoteUsado,
-       sinalValor, sinalStatus, sinalPix, input.retornoDeId ?? 0],
-    );
-  } catch (err) {
-    // Outro pedido pegou o mesmo início com o mesmo dentista no meio
-    // (índice único idx_agendamentos_horario_unico): devolve o crédito.
+  const conflito = async () => {
+    // Outro pedido pegou o horário no meio: devolve o crédito.
     if (pacoteUsado) {
       await run(
         "UPDATE pacotes_pacientes SET creditos_restantes = creditos_restantes + 1 WHERE id = ? AND tenant_id = ?",
         [pacoteUsado, tenant],
       );
     }
-    if (/UNIQUE/i.test(String((err as Error)?.message ?? ""))) {
-      return { ok: false, error: "Este horário invade outra consulta do dentista." };
-    }
+    return { ok: false, error: "Este horário invade outra consulta do dentista." };
+  };
+  try {
+    // Grava só se nenhuma consulta ativa do dentista invade o intervalo, na
+    // mesma instrução (a conferência acima é SELECT e depois INSERT: dois
+    // pedidos em paralelo, com inícios diferentes que se sobrepõem, passavam
+    // os dois). O índice único idx_agendamentos_horario_unico fica de reforço.
+    res = await run(
+      `INSERT INTO agendamentos (tenant_id, identifier, paciente_id, procedimento_id, dentista_id, scheduled_date, start_time, end_time, status, origem, observacoes, termo_aceito, termo_aceito_em, termo_versao, total, credito_origem, pacote_paciente_id, sinal_valor, sinal_status, sinal_pix, retorno_de_id)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'agendado', ?, ?, ?, ${termoAceito ? "datetime('now')" : "''"}, ?, ?, ?, ?, ?, ?, ?, ?
+       WHERE NOT EXISTS (
+         SELECT 1 FROM agendamentos WHERE tenant_id = ? AND dentista_id = ? AND scheduled_date = ?
+           AND status IN ('agendado', 'confirmado', 'concluido') AND start_time < ? AND end_time > ?
+       )`,
+      [tenant, identifier, paciente.id, procedimento.id, dentista.id, input.data, input.hora, fimHora,
+       input.origem ?? "agendamento_publico", (input.observacoes ?? "").trim(),
+       termoAceito ? 1 : 0, termoAceito ? TERMO_VERSAO : "", total, creditoOrigem, pacoteUsado,
+       sinalValor, sinalStatus, sinalPix, input.retornoDeId ?? 0,
+       tenant, dentista.id, input.data, fimHora, input.hora],
+    );
+  } catch (err) {
+    if (/UNIQUE/i.test(String((err as Error)?.message ?? ""))) return conflito();
+    if (pacoteUsado) await conflito();
     throw err;
   }
+  if (!res.changes) return conflito();
   const bookingId = Number(res.lastInsertRowid);
   return {
     ok: true,
@@ -301,10 +324,13 @@ export async function cancelBooking(tenant: string, bookingId: number): Promise<
     [bookingId, tenant],
   );
   if (!booking || booking.status === "concluido" || booking.status === "cancelado") return false;
-  await run(
-    "UPDATE agendamentos SET status = 'cancelado', updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
+  // Só quem de fato mudou o status estorna: cinco cancelamentos ao mesmo
+  // tempo liam "agendado" e cada um devolvia um crédito ao pacote.
+  const mudou = await run(
+    "UPDATE agendamentos SET status = 'cancelado', updated_at = datetime('now') WHERE id = ? AND tenant_id = ? AND status IN ('agendado', 'confirmado')",
     [bookingId, tenant],
   );
+  if (!mudou.changes) return false;
   if (booking.credito_origem === "pacote") {
     // Volta ao pacote que pagou. Agendamentos antigos (sem o id gravado):
     // o pacote mais recente do paciente, como antes.
@@ -357,10 +383,13 @@ export async function concluirConsulta(
     [booking.dentista_id, tenant],
   );
   const comissao = calcularComissao(booking.total, dentista?.comissao_percent ?? 0);
-  await run(
-    "UPDATE agendamentos SET status = 'concluido', forma_pagamento = ?, comissao_valor = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
+  // Condicional: dois "concluir" ao mesmo tempo não gravam dois prontuários,
+  // dois retornos nem contam a consulta duas vezes no plano.
+  const mudou = await run(
+    "UPDATE agendamentos SET status = 'concluido', forma_pagamento = ?, comissao_valor = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ? AND status = 'confirmado'",
     [forma, comissao, bookingId, tenant],
   );
+  if (!mudou.changes) return { ok: false, error: "Só dá para concluir uma consulta confirmada." };
   await registrarConsultaConcluida(tenant, bookingId);
 
   let retornoData = (opts.retornoData ?? "").trim();
