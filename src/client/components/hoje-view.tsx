@@ -144,6 +144,22 @@ export function HojeView() {
                 {b.credito_origem !== "avulso" ? ` · ${b.credito_origem}` : ""}
               </p>
               <p style={{ margin: "4px 0 0", color: "#57534C", fontSize: 13 }}>Código {b.identifier}</p>
+              {b.credito_origem === "avulso" && (b.status === "agendado" || b.status === "confirmado") && (
+                <button
+                  class="btn-secondary"
+                  style={{ marginTop: 8, height: 44 }}
+                  onClick={async () => {
+                    try {
+                      await api("POST", `/api/owner/agendamentos/${b.id}/usar-pacote`);
+                      await carregar(data);
+                    } catch (e) {
+                      setErro((e as Error).message);
+                    }
+                  }}
+                >
+                  Usar crédito do pacote
+                </button>
+              )}
               {b.sinal_status === "pendente" && (
                 <p style={{ margin: "8px 0 0", color: "#78440A", background: "#FBF0D9", borderRadius: 8, padding: "8px 10px", fontSize: 14 }}>
                   Sinal de {formatBRL(b.sinal_valor)} aguardando confirmação.
