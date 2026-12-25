@@ -28,8 +28,7 @@
 import { get, run } from "../db.ts";
 import {
   signOwnerToken, verifyOwnerToken, hashPin, verifyPin, isValidPin, generateJwtSecret,
-  parseOwnerTokenPayload,
-} from "./owner-crypto.ts";
+} from "../core/cripto.ts";
 import { verifyAccessRequest } from "./access.ts";
 import { tenantId } from "./tenancy.ts";
 
@@ -269,4 +268,20 @@ export async function requireOwnerStrict(
 /** Decodifica o token (sem verificar) para ler o tenant — usado no login Google. */
 export function parseOwnerToken(token: string): { tenant?: string; email?: string } | null {
   return parseOwnerTokenPayload(token);
+}
+
+/** Lê o payload do JWT do dono sem verificar a assinatura. */
+function parseOwnerTokenPayload(token: string): { tenant?: string; email?: string; exp?: number } | null {
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3) return null;
+    const padded = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    return JSON.parse(
+      new TextDecoder().decode(
+        Uint8Array.from(atob(padded + "=".repeat((4 - (padded.length % 4)) % 4)), (ch) => ch.charCodeAt(0)),
+      ),
+    ) as { tenant?: string; email?: string; exp?: number };
+  } catch {
+    return null;
+  }
 }
